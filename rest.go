@@ -1,4 +1,4 @@
-package mgapi
+package mgsdk
 
 import (
 	"context"
@@ -14,29 +14,32 @@ import (
 	"time"
 )
 
-var errNoRest = errors.New("mgapi: rest url is not configured")
+// ErrNoREST is returned by REST methods when the client has no REST URL.
+var ErrNoREST = errors.New("mgsdk: REST URL is not configured")
 
-// UploadKind 는 REST 청크 업로드 종류. 종류별로 저장 디렉토리와 허용 형식이 다름
+// UploadKind selects a REST upload endpoint. Each kind has its own directory
+// under the media root and its own accepted formats.
 type UploadKind string
 
+// Upload kinds.
 const (
-	KindVideo UploadKind = "video" // video/ (.mp4 .mov .mkv .avi)
-	KindImage UploadKind = "image" // img/ (내용이 이미지여야 함)
-	KindAudio UploadKind = "audio" // audio/ (.mp3 .m4a .aac .wav .flac .ogg)
+	KindVideo UploadKind = "video" // Stored under video/. Accepts .mp4 .mov .mkv .avi.
+	KindImage UploadKind = "image" // Stored under img/. Content must be an image.
+	KindAudio UploadKind = "audio" // Stored under audio/. Accepts .mp3 .m4a .aac .wav .flac .ogg.
 )
 
-// APIError 는 REST API 의 에러 응답 ({"status", "code", "message"})
+// APIError is a non-2xx response from the REST API.
 type APIError struct {
-	StatusCode int
-	Code       string `json:"code"`
-	Message    string `json:"message"`
+	StatusCode int    `json:"-"`
+	Code       string `json:"code"`    // gRPC-style code name, such as "NotFound", or an API-specific code.
+	Message    string `json:"message"` // Human-readable reason.
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("mediagateway: %d %s: %s", e.StatusCode, e.Code, e.Message)
+	return fmt.Sprintf("mgsdk: %d %s: %s", e.StatusCode, e.Code, e.Message)
 }
 
-// IsNotFound 는 err 가 REST 404 응답인지 확인
+// IsNotFound reports whether err is a REST 404 response.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
@@ -44,102 +47,109 @@ func IsNotFound(err error) bool {
 
 // ================= Chunk upload =================
 
-// Chunk 는 청크 업로드 요청 하나
+// Chunk is one chunk of a REST upload.
+//
+// With an upload token, the token fixes the upload ID, file name, path and
+// callback URL; leave those empty.
 type Chunk struct {
 	Kind        UploadKind
-	UploadId    string // 같은 파일의 청크를 묶는 키. 토큰 업로드면 생략 (토큰 값 사용)
-	FileName    string // 원본 파일명. 토큰 업로드면 생략
-	Path        string // 선택. 종류별 디렉토리 기준 저장 경로. 기본값 {uploadId}/{fileName}
-	ChunkNumber int    // 1 부터 TotalChunks 까지
+	UploadID    string // Groups the chunks of one file. See ValidateUploadID.
+	FileName    string // Original file name. Its extension is checked against Kind.
+	Path        string // Optional destination relative to the kind's directory. Defaults to "<UploadID>/<FileName>".
+	ChunkNumber int    // 1 to TotalChunks.
 	TotalChunks int
-	Overwrite   bool   // API 키 업로드만 가능
-	CallbackUrl string // 선택. 완성/실패 결과 웹훅 URL (API 키 업로드만. 첫 청크에만 보내도 됨)
-	Token       string // 업로드 토큰. 비어 있으면 API 키로 인증
+	Overwrite   bool   // Replace an existing file. Not allowed with a token.
+	CallbackURL string // Optional result webhook URL. Needed on one chunk only. Not allowed with a token.
+	Token       string // Upload token. Empty authenticates with the client's API key.
 	Data        io.Reader
 }
 
-// ChunkResponse 는 청크 업로드 응답. 마지막 청크 (Completed) 면 File 이 채워짐
+// ChunkResponse is the gateway's reply to a chunk. File is set once the last
+// chunk arrives and the file is assembled.
 type ChunkResponse struct {
-	UploadId       string          `json:"uploadId"`
+	UploadID       string          `json:"uploadId"`
 	ChunkNumber    int             `json:"chunkNumber"`
 	TotalChunks    int             `json:"totalChunks"`
 	ReceivedChunks int             `json:"receivedChunks"`
 	Completed      bool            `json:"completed"`
-	File           *FileResponse   `json:"file,omitempty"`
+	File           *StoredFile     `json:"file,omitempty"`
 	Callback       *CallbackResult `json:"callback,omitempty"`
 }
 
-type FileResponse struct {
-	Path           string `json:"path"` // MEDIA_PATH 기준 경로 (gRPC API 의 path 와 같음)
-	Url            string `json:"url"`  // 게이트웨이 기준 URL (/media/...)
+// StoredFile describes a file assembled from a REST upload.
+type StoredFile struct {
+	Path           string `json:"path"` // Relative to the media root, as used by the gRPC methods.
+	URL            string `json:"url"`  // Gateway URL path (/media/...).
 	Size           int64  `json:"size"`
-	ChecksumSha256 string `json:"checksumSha256"`
+	ChecksumSHA256 string `json:"checksumSha256"`
 }
 
-// CallbackResult 는 마지막 청크 요청 안에서 호출한 웹훅 결과
+// CallbackResult is the outcome of the webhook the gateway calls while
+// handling the last chunk.
 type CallbackResult struct {
 	Delivered  bool            `json:"delivered"`
 	StatusCode int             `json:"statusCode,omitempty"`
-	Response   json.RawMessage `json:"response,omitempty"` // 웹훅 응답 본문 (JSON 일 때만)
+	Response   json.RawMessage `json:"response,omitempty"` // The webhook's JSON response, if any.
 	Error      string          `json:"error,omitempty"`
 }
 
-// UploadChunk 는 청크 하나를 업로드한다. 청크는 순서 상관없이, 병렬로, 재전송 가능
+// UploadChunk sends one chunk. Chunks may be sent in any order, in parallel,
+// and resent; the file is assembled when the last missing chunk arrives.
+// The chunk is streamed, not buffered in memory.
 func (c *Client) UploadChunk(ctx context.Context, chunk Chunk) (*ChunkResponse, error) {
-	if c.restUrl == "" {
-		return nil, errNoRest
+	if c.restURL == "" {
+		return nil, ErrNoREST
 	}
 	if err := validateKind(chunk.Kind); err != nil {
 		return nil, err
 	}
 	if chunk.Token == "" {
-		if err := ValidateUploadId(chunk.UploadId); err != nil {
+		if err := ValidateUploadID(chunk.UploadID); err != nil {
 			return nil, err
 		}
 	}
 
-	fields := map[string]string{
-		"chunkNumber": strconv.Itoa(chunk.ChunkNumber),
-		"totalChunks": strconv.Itoa(chunk.TotalChunks),
+	fields := [][2]string{
+		{"chunkNumber", strconv.Itoa(chunk.ChunkNumber)},
+		{"totalChunks", strconv.Itoa(chunk.TotalChunks)},
 	}
-	setIf := func(key, value string) {
-		if value != "" {
-			fields[key] = value
+	for _, field := range [][2]string{
+		{"uploadId", chunk.UploadID},
+		{"fileName", chunk.FileName},
+		{"path", chunk.Path},
+		{"callbackUrl", chunk.CallbackURL},
+	} {
+		if field[1] != "" {
+			fields = append(fields, field)
 		}
 	}
-	setIf("uploadId", chunk.UploadId)
-	setIf("fileName", chunk.FileName)
-	setIf("path", chunk.Path)
-	setIf("callbackUrl", chunk.CallbackUrl)
 	if chunk.Overwrite {
-		fields["overwrite"] = "true"
+		fields = append(fields, [2]string{"overwrite", "true"})
 	}
 
-	// 청크 (최대 100MB) 를 메모리에 올리지 않도록 multipart 본문을 파이프로 스트리밍
 	body, writer := io.Pipe()
 	form := multipart.NewWriter(writer)
 	go func() {
 		writer.CloseWithError(writeChunkForm(form, fields, chunk.FileName, chunk.Data))
 	}()
+	defer body.Close() // unblocks the writer if the request ends early
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.restUrl+"/api/v1/upload/"+string(chunk.Kind), body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.restURL+"/api/v1/upload/"+string(chunk.Kind), body)
 	if err != nil {
-		body.Close()
 		return nil, err
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
 
 	var resp ChunkResponse
 	if err := c.do(req, chunk.Token, &resp); err != nil {
-		body.Close()
 		return nil, err
 	}
 	return &resp, nil
 }
 
-func writeChunkForm(form *multipart.Writer, fields map[string]string, fileName string, data io.Reader) error {
-	for key, value := range fields {
-		if err := form.WriteField(key, value); err != nil {
+func writeChunkForm(form *multipart.Writer, fields [][2]string, fileName string, data io.Reader) error {
+	for _, field := range fields {
+		if err := form.WriteField(field[0], field[1]); err != nil {
 			return err
 		}
 	}
@@ -156,33 +166,38 @@ func writeChunkForm(form *multipart.Writer, fields map[string]string, fileName s
 	return form.Close()
 }
 
-// ChunkedUpload 는 UploadChunked 로 올릴 파일
+// ChunkedUpload is a file to upload with [Client.UploadChunked]. The fields
+// mean the same as in [Chunk].
 type ChunkedUpload struct {
 	Kind        UploadKind
-	UploadId    string // 토큰 업로드면 생략
-	FileName    string // 토큰 업로드면 생략
+	UploadID    string
+	FileName    string
 	Path        string
 	Overwrite   bool
-	CallbackUrl string
+	CallbackURL string
 	Token       string
-	Reader      io.ReaderAt // *os.File 등
+	Reader      io.ReaderAt // Such as an *os.File.
 	Size        int64
 }
 
-// UploadChunked 는 파일을 청크로 나눠 순서대로 업로드하고 마지막 청크의 응답을 반환한다
-// 같은 uploadId 의 업로드가 서버에 남아 있으면 이미 받은 청크는 건너뜀 (이어올리기)
+// UploadChunked splits a file into chunks (see [WithRESTChunkSize]), sends
+// them in order, and returns the response to the last one.
+//
+// When UploadID is set and the gateway still holds an upload with that ID and
+// the same chunk count, chunks it already has are skipped, so calling
+// UploadChunked again after a failure resumes the upload.
 func (c *Client) UploadChunked(ctx context.Context, upload ChunkedUpload) (*ChunkResponse, error) {
 	if upload.Size <= 0 {
-		return nil, errors.New("mgapi: upload size must be greater than 0")
+		return nil, errors.New("mgsdk: upload size must be greater than 0")
 	}
 	totalChunks := int((upload.Size + c.restChunkSize - 1) / c.restChunkSize)
 	if totalChunks > MaxTotalChunks {
-		return nil, fmt.Errorf("mgapi: %d chunks exceed the limit of %d. increase the chunk size", totalChunks, MaxTotalChunks)
+		return nil, fmt.Errorf("mgsdk: %d chunks exceed the limit of %d; use a larger chunk size", totalChunks, MaxTotalChunks)
 	}
 
 	received := map[int]bool{}
-	if upload.UploadId != "" {
-		status, err := c.UploadStatus(ctx, upload.UploadId, upload.Token)
+	if upload.UploadID != "" {
+		status, err := c.UploadStatus(ctx, upload.UploadID, upload.Token)
 		switch {
 		case err == nil && status.TotalChunks == totalChunks:
 			for _, n := range status.ReceivedChunks {
@@ -203,13 +218,13 @@ func (c *Client) UploadChunked(ctx context.Context, upload ChunkedUpload) (*Chun
 
 		resp, err := c.UploadChunk(ctx, Chunk{
 			Kind:        upload.Kind,
-			UploadId:    upload.UploadId,
+			UploadID:    upload.UploadID,
 			FileName:    upload.FileName,
 			Path:        upload.Path,
 			ChunkNumber: n,
 			TotalChunks: totalChunks,
 			Overwrite:   upload.Overwrite,
-			CallbackUrl: upload.CallbackUrl,
+			CallbackURL: upload.CallbackURL,
 			Token:       upload.Token,
 			Data:        io.NewSectionReader(upload.Reader, offset, size),
 		})
@@ -220,46 +235,49 @@ func (c *Client) UploadChunked(ctx context.Context, upload ChunkedUpload) (*Chun
 	}
 
 	if last == nil || !last.Completed {
-		return nil, errors.New("mgapi: all chunks were sent but the upload did not complete")
+		return nil, errors.New("mgsdk: all chunks were sent but the upload did not complete")
 	}
 	return last, nil
 }
 
-// UploadStatus 는 업로드 세션 정보 (받은 청크 번호 목록)
-type UploadStatus struct {
-	UploadId       string `json:"uploadId"`
-	Kind           string `json:"kind"`
-	FileName       string `json:"fileName"`
-	Path           string `json:"path"`
-	TotalChunks    int    `json:"totalChunks"`
-	Overwrite      bool   `json:"overwrite"`
-	MaxSize        int64  `json:"maxSize,omitempty"`
-	CallbackUrl    string `json:"callbackUrl,omitempty"`
-	ReceivedChunks []int  `json:"receivedChunks"`
+// UploadSession is the state of an unfinished REST upload.
+type UploadSession struct {
+	UploadID       string    `json:"uploadId"`
+	Kind           string    `json:"kind"`
+	FileName       string    `json:"fileName"`
+	Path           string    `json:"path"`
+	TotalChunks    int       `json:"totalChunks"`
+	Overwrite      bool      `json:"overwrite"`
+	MaxSize        int64     `json:"maxSize,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	CallbackURL    string    `json:"callbackUrl,omitempty"`
+	ReceivedChunks []int     `json:"receivedChunks"`
 }
 
-// UploadStatus 는 진행 중인 업로드의 상태를 조회한다. token 이 비어 있으면 API 키로 인증
-func (c *Client) UploadStatus(ctx context.Context, uploadId, token string) (*UploadStatus, error) {
-	if c.restUrl == "" {
-		return nil, errNoRest
+// UploadStatus returns the state of an unfinished upload, including the chunk
+// numbers received so far. An empty token authenticates with the API key.
+func (c *Client) UploadStatus(ctx context.Context, uploadID, token string) (*UploadSession, error) {
+	if c.restURL == "" {
+		return nil, ErrNoREST
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restUrl+"/api/v1/upload/"+url.PathEscape(uploadId), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/api/v1/upload/"+url.PathEscape(uploadID), nil)
 	if err != nil {
 		return nil, err
 	}
-	var status UploadStatus
-	if err := c.do(req, token, &status); err != nil {
+	var session UploadSession
+	if err := c.do(req, token, &session); err != nil {
 		return nil, err
 	}
-	return &status, nil
+	return &session, nil
 }
 
-// AbortUpload 는 업로드를 중단하고 받은 청크를 삭제한다
-func (c *Client) AbortUpload(ctx context.Context, uploadId, token string) error {
-	if c.restUrl == "" {
-		return errNoRest
+// AbortUpload cancels an unfinished upload and deletes its chunks.
+// An empty token authenticates with the API key.
+func (c *Client) AbortUpload(ctx context.Context, uploadID, token string) error {
+	if c.restURL == "" {
+		return ErrNoREST
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.restUrl+"/api/v1/upload/"+url.PathEscape(uploadId), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.restURL+"/api/v1/upload/"+url.PathEscape(uploadID), nil)
 	if err != nil {
 		return err
 	}
@@ -268,38 +286,39 @@ func (c *Client) AbortUpload(ctx context.Context, uploadId, token string) error 
 
 // ================= Media =================
 
-// MediaQuery 는 미디어 목록 조회 조건. 빈 값은 조건 없음
+// MediaQuery filters [Client.ListMedia]. Empty fields match everything.
 type MediaQuery struct {
-	Name      string // 파일명
-	Type      string // video | image | audio
-	UserId    string
-	Extension string // "mp4" 또는 ".mp4"
+	Name      string // Exact file name.
+	Type      string // "video", "image" or "audio".
+	UserID    string
+	Extension string // "mp4" or ".mp4".
 }
 
+// MediaItem is a stored file.
 type MediaItem struct {
-	Id        string    `json:"file_id"`
+	ID        string    `json:"file_id"`
 	Name      string    `json:"file_name"`
 	Type      string    `json:"file_type"`
 	Size      int64     `json:"file_size"`
 	Path      string    `json:"file_path"`
-	UserId    *string   `json:"user_id"`
+	UserID    *string   `json:"user_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// ListMedia 는 저장된 미디어 목록을 조회한다 (GET /media/list)
+// ListMedia lists stored files, newest first.
 func (c *Client) ListMedia(ctx context.Context, query MediaQuery) ([]MediaItem, error) {
-	if c.restUrl == "" {
-		return nil, errNoRest
+	if c.restURL == "" {
+		return nil, ErrNoREST
 	}
 	params := url.Values{}
-	for key, value := range map[string]string{"name": query.Name, "type": query.Type, "user": query.UserId, "ext": query.Extension} {
+	for key, value := range map[string]string{"name": query.Name, "type": query.Type, "user": query.UserID, "ext": query.Extension} {
 		if value != "" {
 			params.Set(key, value)
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restUrl+"/media/list?"+params.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/media/list?"+params.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -312,10 +331,11 @@ func (c *Client) ListMedia(ctx context.Context, query MediaQuery) ([]MediaItem, 
 	return resp.Result, nil
 }
 
-// MediaUrl 은 MEDIA_PATH 기준 경로의 재생/다운로드 URL (e.g. "trans/video/<id>/master.m3u8")
-func (c *Client) MediaUrl(mediaPath string) (string, error) {
-	if c.restUrl == "" {
-		return "", errNoRest
+// MediaURL returns the public URL of a stored file, such as an HLS playlist
+// ("trans/video/<id>/master.m3u8"). Media URLs need no authentication.
+func (c *Client) MediaURL(mediaPath string) (string, error) {
+	if c.restURL == "" {
+		return "", ErrNoREST
 	}
 	if err := ValidatePath(mediaPath); err != nil {
 		return "", err
@@ -324,23 +344,23 @@ func (c *Client) MediaUrl(mediaPath string) (string, error) {
 	for i, segment := range segments {
 		segments[i] = url.PathEscape(segment)
 	}
-	return c.restUrl + "/media/" + strings.Join(segments, "/"), nil
+	return c.restURL + "/media/" + strings.Join(segments, "/"), nil
 }
 
-// Health 는 게이트웨이 HTTP 서버 상태를 확인한다
+// Health checks that the gateway's HTTP server is up.
 func (c *Client) Health(ctx context.Context) error {
-	if c.restUrl == "" {
-		return errNoRest
+	if c.restURL == "" {
+		return ErrNoREST
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restUrl+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/health", nil)
 	if err != nil {
 		return err
 	}
 	return c.do(req, "", nil)
 }
 
-// do 는 요청을 보내고 JSON 응답을 out 에 담는다. 2xx 가 아니면 *APIError
-// token 이 있으면 토큰, 없으면 API 키를 Authorization 헤더로 보냄
+// do sends req, authenticating with token or else the API key, and decodes a
+// JSON response into out. Non-2xx responses become *APIError.
 func (c *Client) do(req *http.Request, token string, out any) error {
 	credential := token
 	if credential == "" {
@@ -370,7 +390,7 @@ func (c *Client) do(req *http.Request, token string, out any) error {
 		return nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode %s %s response: %w", req.Method, req.URL.Path, err)
+		return fmt.Errorf("mgsdk: decode %s %s response: %w", req.Method, req.URL.Path, err)
 	}
 	return nil
 }

@@ -4,7 +4,10 @@
 // - protoc             v7.36.2
 // source: media.proto
 
-package protobuf
+// The proto package and service names are part of the wire protocol
+// (/mediagateway.GatewayService/...). Do not rename them.
+
+package gatewaypb
 
 import (
 	context "context"
@@ -28,17 +31,20 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// 모든 path 는 서버의 MEDIA_PATH 기준 상대경로 (e.g. "video/<user_id>/<file_name>")
-// MEDIA_PATH 밖으로 벗어나는 경로 ("../", 절대경로) 는 거부된다.
+// GatewayService streams files to and from the gateway's media directory.
+//
+// Every path is relative to the server's MEDIA_PATH (e.g. "video/<user_id>/<file_name>").
+// Paths that escape MEDIA_PATH ("../", absolute paths) are rejected with INVALID_ARGUMENT.
 type GatewayServiceClient interface {
-	// 1. 파일 다운로드 (서버 -> 클라이언트 스트리밍)
-	//    첫 메시지는 FileInfo, 이후 chunk 들이 전송된다.
+	// DownloadFile streams a file from the server.
+	// The first message carries FileInfo; every following message carries a chunk.
 	DownloadFile(ctx context.Context, in *DownloadFileRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownloadFileResponse], error)
-	// 2. 단일 파일 업로드 (클라이언트 -> 서버 스트리밍)
-	//    첫 메시지는 FileMetadata, 이후 chunk 들을 전송하고 CloseAndRecv 로 결과를 받는다.
+	// UploadFile streams one file to the server.
+	// Send FileMetadata first, then chunks, then CloseAndRecv for the result.
 	UploadFile(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[UploadFileRequest, UploadFileResponse], error)
-	// 3. 다중 파일 업로드
-	//    첫 메시지는 BatchMetadata, 이후 file_index 로 구분된 chunk 들을 전송한다.
+	// UploadMultipleFiles streams several files in one call.
+	// Send BatchMetadata first, then chunks tagged with their file_index.
+	// Either every file is stored or none is.
 	UploadMultipleFiles(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[UploadMultipleFilesRequest, UploadMultipleFilesResponse], error)
 }
 
@@ -99,17 +105,20 @@ type GatewayService_UploadMultipleFilesClient = grpc.ClientStreamingClient[Uploa
 // All implementations must embed UnimplementedGatewayServiceServer
 // for forward compatibility.
 //
-// 모든 path 는 서버의 MEDIA_PATH 기준 상대경로 (e.g. "video/<user_id>/<file_name>")
-// MEDIA_PATH 밖으로 벗어나는 경로 ("../", 절대경로) 는 거부된다.
+// GatewayService streams files to and from the gateway's media directory.
+//
+// Every path is relative to the server's MEDIA_PATH (e.g. "video/<user_id>/<file_name>").
+// Paths that escape MEDIA_PATH ("../", absolute paths) are rejected with INVALID_ARGUMENT.
 type GatewayServiceServer interface {
-	// 1. 파일 다운로드 (서버 -> 클라이언트 스트리밍)
-	//    첫 메시지는 FileInfo, 이후 chunk 들이 전송된다.
+	// DownloadFile streams a file from the server.
+	// The first message carries FileInfo; every following message carries a chunk.
 	DownloadFile(*DownloadFileRequest, grpc.ServerStreamingServer[DownloadFileResponse]) error
-	// 2. 단일 파일 업로드 (클라이언트 -> 서버 스트리밍)
-	//    첫 메시지는 FileMetadata, 이후 chunk 들을 전송하고 CloseAndRecv 로 결과를 받는다.
+	// UploadFile streams one file to the server.
+	// Send FileMetadata first, then chunks, then CloseAndRecv for the result.
 	UploadFile(grpc.ClientStreamingServer[UploadFileRequest, UploadFileResponse]) error
-	// 3. 다중 파일 업로드
-	//    첫 메시지는 BatchMetadata, 이후 file_index 로 구분된 chunk 들을 전송한다.
+	// UploadMultipleFiles streams several files in one call.
+	// Send BatchMetadata first, then chunks tagged with their file_index.
+	// Either every file is stored or none is.
 	UploadMultipleFiles(grpc.ClientStreamingServer[UploadMultipleFilesRequest, UploadMultipleFilesResponse]) error
 	mustEmbedUnimplementedGatewayServiceServer()
 }

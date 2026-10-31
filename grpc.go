@@ -1,4 +1,4 @@
-package mgapi
+package mgsdk
 
 import (
 	"context"
@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 
-	pb "github.com/donghquinn/mgsdk/protobuf"
+	pb "github.com/donghquinn/mgsdk/gatewaypb"
 )
 
-var errNoGrpc = errors.New("mgapi: grpc address is not configured")
+// ErrNoGRPC is returned by gRPC methods when the client has no gRPC address or connection.
+var ErrNoGRPC = errors.New("mgsdk: gRPC is not configured")
 
-// apiKeyCredentials 는 API 키를 "authorization: Bearer <key>" 메타데이터로 보낸다
+// apiKeyCredentials sends the API key as "authorization: Bearer <key>" metadata.
 type apiKeyCredentials struct {
 	key        string
 	requireTLS bool
@@ -27,19 +28,23 @@ func (a apiKeyCredentials) GetRequestMetadata(context.Context, ...string) (map[s
 	return map[string]string{"authorization": "Bearer " + a.key}, nil
 }
 
-// RequireTransportSecurity 는 내부망 평문 (h2c) 접속도 허용하기 위해 TLS 설정을 따름
+// RequireTransportSecurity follows WithTLS, so the key can also be sent over
+// plaintext h2c inside a private network.
 func (a apiKeyCredentials) RequireTransportSecurity() bool {
 	return a.requireTLS
 }
 
 // ================= Download =================
 
-// OpenDownload 는 path 의 다운로드 스트림을 연다. offset 부터 이어받기 가능
-// 반환된 reader 는 받은 크기가 FileInfo.Size - offset 과 다르면 io.EOF 대신 에러를 반환
-// 다 읽지 않고 그만두려면 Close 로 스트림을 취소해야 함
+// OpenDownload starts downloading remotePath from byte offset and returns a
+// reader of the remaining content.
+//
+// The reader returns an error instead of [io.EOF] when the stream ends before
+// FileInfo.Size-offset bytes arrive. Close it when done; closing early cancels
+// the stream.
 func (c *Client) OpenDownload(ctx context.Context, remotePath string, offset int64) (io.ReadCloser, *FileInfo, error) {
 	if c.grpc == nil {
-		return nil, nil, errNoGrpc
+		return nil, nil, ErrNoGRPC
 	}
 	if err := ValidatePath(remotePath); err != nil {
 		return nil, nil, err
@@ -71,7 +76,7 @@ func (c *Client) OpenDownload(ctx context.Context, remotePath string, offset int
 	}, nil
 }
 
-// Download 는 path 의 파일 전체를 w 에 쓴다
+// Download writes the whole of remotePath to w.
 func (c *Client) Download(ctx context.Context, remotePath string, w io.Writer) (*FileInfo, error) {
 	reader, info, err := c.OpenDownload(ctx, remotePath, 0)
 	if err != nil {
@@ -85,8 +90,9 @@ func (c *Client) Download(ctx context.Context, remotePath string, w io.Writer) (
 	return info, nil
 }
 
-// DownloadToFile 은 path 의 파일을 localPath 에 저장한다
-// 임시 파일에 받은 뒤 rename 하므로 실패해도 불완전한 파일이 남지 않음
+// DownloadToFile saves remotePath to localPath, creating its directory.
+// It writes to a temporary file and renames it, so a failed download leaves
+// no partial file behind.
 func (c *Client) DownloadToFile(ctx context.Context, remotePath, localPath string) (*FileInfo, error) {
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return nil, err
@@ -95,7 +101,7 @@ func (c *Client) DownloadToFile(ctx context.Context, remotePath, localPath strin
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(tmp.Name()) // rename 성공 후에는 아무 일도 없음
+	defer os.Remove(tmp.Name()) // no-op once renamed
 
 	info, err := c.Download(ctx, remotePath, tmp)
 	if closeErr := tmp.Close(); err == nil {
@@ -145,25 +151,28 @@ func (r *downloadReader) Close() error {
 
 // ================= Upload =================
 
-// Upload 는 gRPC 업로드 할 파일
+// Upload is a file to upload over gRPC.
 type Upload struct {
-	Path        string    // MEDIA_PATH 기준 저장 경로 (e.g. "video/<userId>/<file>")
-	Reader      io.Reader // 업로드할 내용
-	Size        int64     // 0 보다 크면 서버가 실제 크기와 비교
+	Path        string    // Destination, relative to the media root (e.g. "video/<user>/<file>").
+	Reader      io.Reader // Content to upload.
+	Size        int64     // When > 0, the gateway rejects content of a different size.
 	ContentType string
-	Overwrite   bool // false 면 이미 있는 파일에 대해 ALREADY_EXISTS
+	Overwrite   bool // When false, an existing file fails with codes.AlreadyExists.
 }
 
-// UploadFile 은 하나의 파일을 업로드한다. 보낸 내용의 SHA-256 을 서버에 함께 보내 검증함
+// UploadFile streams one file to the gateway. The gateway stores it only once
+// the whole stream has arrived, and the client checks the SHA-256 the gateway
+// reports against the content it sent.
 func (c *Client) UploadFile(ctx context.Context, upload Upload) (*UploadResult, error) {
 	if c.grpc == nil {
-		return nil, errNoGrpc
+		return nil, ErrNoGRPC
 	}
 	if err := ValidatePath(upload.Path); err != nil {
 		return nil, err
 	}
 
-	// 로컬 읽기 에러에서 스트림을 닫으면 (CloseSend) 서버가 받은 데까지를 저장하므로 취소해야 함
+	// On a local read error the stream is cancelled, not closed: closing it
+	// would make the gateway store what had been sent so far.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -195,7 +204,7 @@ func (c *Client) UploadFile(ctx context.Context, upload Upload) (*UploadResult, 
 	return uploadResult(resp), nil
 }
 
-// UploadLocalFile 은 로컬 파일 localPath 를 remotePath 에 업로드한다
+// UploadLocalFile uploads the local file localPath to remotePath.
 func (c *Client) UploadLocalFile(ctx context.Context, localPath, remotePath string, overwrite bool) (*UploadResult, error) {
 	file, err := os.Open(localPath)
 	if err != nil {
@@ -211,14 +220,15 @@ func (c *Client) UploadLocalFile(ctx context.Context, localPath, remotePath stri
 	return c.UploadFile(ctx, Upload{Path: remotePath, Reader: file, Size: info.Size(), Overwrite: overwrite})
 }
 
-// UploadMultipleFiles 는 여러 파일을 하나의 스트림으로 업로드한다 (최대 MaxBatchFiles 개)
-// 서버는 모든 파일 검증이 끝난 뒤 한꺼번에 저장하므로 하나라도 실패하면 아무것도 저장되지 않음
+// UploadMultipleFiles streams up to [MaxBatchFiles] files in one call.
+// The gateway stores them all only after every file is verified, so either
+// all files are stored or none is. Results are in the order of uploads.
 func (c *Client) UploadMultipleFiles(ctx context.Context, uploads []Upload) ([]UploadResult, error) {
 	if c.grpc == nil {
-		return nil, errNoGrpc
+		return nil, ErrNoGRPC
 	}
 	if len(uploads) == 0 || len(uploads) > MaxBatchFiles {
-		return nil, fmt.Errorf("mgapi: batch must have 1 to %d files", MaxBatchFiles)
+		return nil, fmt.Errorf("mgsdk: a batch must have 1 to %d files, got %d", MaxBatchFiles, len(uploads))
 	}
 
 	files := make([]*pb.FileMetadata, len(uploads))
@@ -286,16 +296,16 @@ func fileMetadata(upload Upload) *pb.FileMetadata {
 }
 
 func uploadResult(resp *pb.UploadFileResponse) *UploadResult {
-	return &UploadResult{Path: resp.GetPath(), Size: resp.GetTotalBytes(), ChecksumSha256: resp.GetChecksumSha256()}
+	return &UploadResult{Path: resp.GetPath(), Size: resp.GetTotalBytes(), ChecksumSHA256: resp.GetChecksumSha256()}
 }
 
-// errLocalRead 는 스트림이 아니라 업로드할 내용을 읽다가 난 에러
+// errLocalRead marks a failure reading the upload's content, as opposed to the stream failing.
 var errLocalRead = errors.New("read upload source")
 
-// sendChunks 는 reader 를 GrpcChunkSize 단위로 send 한다
-// Send 는 반환 전에 메시지를 직렬화하므로 버퍼 하나를 재사용
+// sendChunks sends reader in GRPCChunkSize pieces. Send serializes the message
+// before returning, so one buffer serves every chunk.
 func sendChunks(reader io.Reader, send func([]byte) error) error {
-	buf := make([]byte, GrpcChunkSize)
+	buf := make([]byte, GRPCChunkSize)
 	for {
 		n, readErr := io.ReadFull(reader, buf)
 		if n > 0 {
@@ -312,8 +322,8 @@ func sendChunks(reader io.Reader, send func([]byte) error) error {
 	}
 }
 
-// uploadError 는 업로드가 멈춘 이유를 반환한다
-// Send 가 io.EOF 면 서버가 스트림을 끝낸 것이고, 실제 에러는 CloseAndRecv 로 받아야 함
+// uploadError reports why an upload stopped. Send returns io.EOF when the
+// gateway ended the stream; the real status then comes from CloseAndRecv.
 func uploadError[T any](stream interface{ CloseAndRecv() (T, error) }, name string, err error) error {
 	if errors.Is(err, io.EOF) {
 		if _, recvErr := stream.CloseAndRecv(); recvErr != nil {

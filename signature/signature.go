@@ -1,15 +1,23 @@
-// Package signature 는 업로드 토큰과 웹훅의 HMAC-SHA256 서명을 다룬다.
-// 업로드 토큰을 발급하고 웹훅을 받는 쪽 (toonizia-api) 도 같은 형식으로 구현해야 한다.
+// Package signature signs and verifies mediagateway upload tokens and webhooks
+// with HMAC-SHA256 and a key shared between the gateway and your service
+// (the gateway's UPLOAD_SIGNING_KEY).
 //
-// 업로드 토큰: "<payload>.<sig>"
+// An upload token lets a browser upload one file directly to the gateway.
+// Your service issues it with [SignToken]; the claims fix the destination,
+// kind, size limit and expiry, so the browser cannot change them:
 //
-//	payload = base64url(JSON(UploadClaims))           (패딩 없음)
-//	sig     = base64url(HMAC(key, "upload-token." + payload))
+//	token   = payload + "." + sig
+//	payload = base64url(JSON(UploadClaims))                    (no padding)
+//	sig     = base64url(HMAC(key, "upload-token." + payload))  (no padding)
 //
-// 웹훅: 요청 헤더
+// When an upload completes or fails, the gateway POSTs a webhook to the
+// upload's callback URL, signed in two headers:
 //
 //	X-Gateway-Timestamp: <unix seconds>
 //	X-Gateway-Signature: hex(HMAC(key, "webhook." + timestamp + "." + body))
+//
+// Verify it with [VerifyWebhook], or use mgsdk.ParseWebhook which also decodes
+// the body.
 package signature
 
 import (
@@ -24,43 +32,55 @@ import (
 	"time"
 )
 
+// Webhook signature headers.
 const (
 	TimestampHeader = "X-Gateway-Timestamp"
 	SignatureHeader = "X-Gateway-Signature"
 )
 
+// Errors returned by [VerifyToken], [SignToken] and [VerifyWebhook].
 var (
-	ErrMalformed = errors.New("malformed upload token")
-	ErrSignature = errors.New("invalid upload token signature")
-	ErrExpired   = errors.New("upload token expired")
+	ErrEmptyKey  = errors.New("signature: empty signing key")
+	ErrMalformed = errors.New("signature: malformed upload token")
+	ErrSignature = errors.New("signature: invalid upload token signature")
+	ErrExpired   = errors.New("signature: upload token expired")
 
-	ErrWebhookMalformed = errors.New("malformed webhook signature")
-	ErrWebhookSignature = errors.New("invalid webhook signature")
-	ErrWebhookExpired   = errors.New("webhook timestamp out of tolerance")
+	ErrWebhookMalformed = errors.New("signature: malformed webhook signature headers")
+	ErrWebhookSignature = errors.New("signature: invalid webhook signature")
+	ErrWebhookExpired   = errors.New("signature: webhook timestamp outside tolerance")
 )
 
-// UploadClaims 는 업로드 토큰에 담기는 권한. 업로드 경로, 종류, 크기 제한을 발급자가 정한다
+// UploadClaims are the permissions carried by an upload token.
+// The issuer decides them; the gateway rejects chunks that disagree.
 type UploadClaims struct {
-	UploadId  string            `json:"uploadId"`
-	Kind      string            `json:"kind"`              // video | image | audio
-	Path      string            `json:"path"`              // kind 디렉토리 기준 저장 경로
-	MaxSize   int64             `json:"maxSize,omitempty"` // 0 이면 서버 최대값
-	ExpiresAt int64             `json:"exp"`               // unix seconds
+	UploadID  string            `json:"uploadId"`
+	Kind      string            `json:"kind"`              // "video", "image" or "audio"
+	Path      string            `json:"path"`              // Destination, relative to the kind's directory.
+	MaxSize   int64             `json:"maxSize,omitempty"` // Byte limit. 0 uses the server's maximum.
+	ExpiresAt int64             `json:"exp"`               // Unix seconds.
 	Metadata  map[string]string `json:"metadata,omitempty"`
-	// 업로드가 완성되거나 실패하면 결과를 보낼 URL (발급자가 정함). 비어 있으면 웹훅 없음
-	CallbackUrl string `json:"callbackUrl,omitempty"`
+	// CallbackURL receives the upload's result webhook. Empty sends none.
+	CallbackURL string `json:"callbackUrl,omitempty"`
 }
 
+// SignToken returns an upload token for claims, signed with key.
 func SignToken(key []byte, claims UploadClaims) (string, error) {
+	if len(key) == 0 {
+		return "", ErrEmptyKey
+	}
 	data, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
 	}
 	payload := base64.RawURLEncoding.EncodeToString(data)
-	return payload + "." + base64.RawURLEncoding.EncodeToString(tokenMac(key, payload)), nil
+	return payload + "." + base64.RawURLEncoding.EncodeToString(tokenMAC(key, payload)), nil
 }
 
+// VerifyToken checks token's signature and expiry at now and returns its claims.
 func VerifyToken(key []byte, token string, now time.Time) (*UploadClaims, error) {
+	if len(key) == 0 {
+		return nil, ErrEmptyKey
+	}
 	payload, sig, ok := strings.Cut(token, ".")
 	if !ok {
 		return nil, ErrMalformed
@@ -69,7 +89,7 @@ func VerifyToken(key []byte, token string, now time.Time) (*UploadClaims, error)
 	if err != nil {
 		return nil, ErrMalformed
 	}
-	if !hmac.Equal(gotSig, tokenMac(key, payload)) {
+	if !hmac.Equal(gotSig, tokenMAC(key, payload)) {
 		return nil, ErrSignature
 	}
 
@@ -87,13 +107,13 @@ func VerifyToken(key []byte, token string, now time.Time) (*UploadClaims, error)
 	return &claims, nil
 }
 
-func tokenMac(key []byte, payload string) []byte {
+func tokenMAC(key []byte, payload string) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("upload-token." + payload))
 	return mac.Sum(nil)
 }
 
-// SignWebhook 은 X-Gateway-Signature 헤더 값을 만든다
+// SignWebhook returns the X-Gateway-Signature value for a webhook body sent at timestamp.
 func SignWebhook(key []byte, timestamp time.Time, body []byte) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("webhook." + strconv.FormatInt(timestamp.Unix(), 10) + "."))
@@ -101,9 +121,13 @@ func SignWebhook(key []byte, timestamp time.Time, body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// VerifyWebhook 은 웹훅 요청의 서명과 시각을 검증한다 (웹훅을 받는 쪽에서 사용)
-// timestamp, sig 는 TimestampHeader, SignatureHeader 헤더 값. tolerance 가 0 보다 크면 그보다 오래된 요청은 거부
+// VerifyWebhook checks a received webhook. timestamp and sig are the values of
+// the [TimestampHeader] and [SignatureHeader] headers. When tolerance is > 0,
+// a timestamp further than tolerance from now is rejected, which limits replays.
 func VerifyWebhook(key []byte, timestamp, sig string, body []byte, now time.Time, tolerance time.Duration) error {
+	if len(key) == 0 {
+		return ErrEmptyKey
+	}
 	unix, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
 		return ErrWebhookMalformed

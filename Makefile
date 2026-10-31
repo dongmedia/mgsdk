@@ -1,12 +1,12 @@
-PROTO_DIR   := protobuf
+PROTO_DIR   := gatewaypb
 PROTO_FILES := $(wildcard $(PROTO_DIR)/*.proto)
 
-# go install 로 설치된 protoc 플러그인을 찾을 수 있도록
+# Find protoc plugins installed by go install.
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
 
 .PHONY: tools proto clean-proto test
 
-# protoc 자체는 별도 설치 필요 (macOS: brew install protobuf)
+# protoc itself must be installed separately (macOS: brew install protobuf).
 tools:
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
@@ -21,4 +21,4 @@ clean-proto:
 	rm -f $(PROTO_DIR)/*.pb.go
 
 test:
-	go test ./...
+	go test -race ./...

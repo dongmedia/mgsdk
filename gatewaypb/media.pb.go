@@ -4,15 +4,17 @@
 // 	protoc        v7.36.2
 // source: media.proto
 
-package protobuf
+// The proto package and service names are part of the wire protocol
+// (/mediagateway.GatewayService/...). Do not rename them.
+
+package gatewaypb
 
 import (
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
-
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (
@@ -22,11 +24,10 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// ================= Downloader Messages =================
 type DownloadFileRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Offset        int64                  `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"` // 이어받기 시작 위치 (bytes). 0 이면 처음부터
+	Offset        int64                  `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"` // Byte offset to resume from. 0 starts at the beginning.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -78,8 +79,8 @@ func (x *DownloadFileRequest) GetOffset() int64 {
 type FileInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Size          int64                  `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"` // 전체 파일 크기 (offset 과 무관)
-	ModifiedUnix  int64                  `protobuf:"varint,3,opt,name=modified_unix,json=modifiedUnix,proto3" json:"modified_unix,omitempty"`
+	Size          int64                  `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`                                     // Size of the whole file, regardless of offset.
+	ModifiedUnix  int64                  `protobuf:"varint,3,opt,name=modified_unix,json=modifiedUnix,proto3" json:"modified_unix,omitempty"` // Modification time in unix seconds.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -206,25 +207,24 @@ type isDownloadFileResponse_Payload interface {
 }
 
 type DownloadFileResponse_Info struct {
-	Info *FileInfo `protobuf:"bytes,1,opt,name=info,proto3,oneof"` // 스트림의 첫 번째 메시지
+	Info *FileInfo `protobuf:"bytes,1,opt,name=info,proto3,oneof"` // First message of the stream.
 }
 
 type DownloadFileResponse_Chunk struct {
-	Chunk []byte `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"` // 이후 전송되는 바이트 청크
+	Chunk []byte `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"` // Every following message.
 }
 
 func (*DownloadFileResponse_Info) isDownloadFileResponse_Payload() {}
 
 func (*DownloadFileResponse_Chunk) isDownloadFileResponse_Payload() {}
 
-// ================= Uploader Messages =================
 type FileMetadata struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
-	Path           string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"` // 저장될 상대경로
+	Path           string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"` // Destination path.
 	ContentType    string                 `protobuf:"bytes,2,opt,name=content_type,json=contentType,proto3" json:"content_type,omitempty"`
-	ExpectedSize   int64                  `protobuf:"varint,3,opt,name=expected_size,json=expectedSize,proto3" json:"expected_size,omitempty"`      // 0 보다 크면 실제 수신 크기와 일치해야 함
-	ChecksumSha256 string                 `protobuf:"bytes,4,opt,name=checksum_sha256,json=checksumSha256,proto3" json:"checksum_sha256,omitempty"` // (선택) hex 인코딩. 지정하면 수신 데이터와 일치해야 함
-	Overwrite      bool                   `protobuf:"varint,5,opt,name=overwrite,proto3" json:"overwrite,omitempty"`                                // false 면 이미 존재하는 파일에 대해 ALREADY_EXISTS
+	ExpectedSize   int64                  `protobuf:"varint,3,opt,name=expected_size,json=expectedSize,proto3" json:"expected_size,omitempty"`      // When > 0, the received size must match.
+	ChecksumSha256 string                 `protobuf:"bytes,4,opt,name=checksum_sha256,json=checksumSha256,proto3" json:"checksum_sha256,omitempty"` // Optional hex SHA-256. When set, the received data must match.
+	Overwrite      bool                   `protobuf:"varint,5,opt,name=overwrite,proto3" json:"overwrite,omitempty"`                                // When false, an existing file fails with ALREADY_EXISTS.
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -365,11 +365,11 @@ type isUploadFileRequest_Payload interface {
 }
 
 type UploadFileRequest_Metadata struct {
-	Metadata *FileMetadata `protobuf:"bytes,1,opt,name=metadata,proto3,oneof"` // 스트림의 첫 번째 전송 단위
+	Metadata *FileMetadata `protobuf:"bytes,1,opt,name=metadata,proto3,oneof"` // First message of the stream.
 }
 
 type UploadFileRequest_Chunk struct {
-	Chunk []byte `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"` // 이후 전송되는 바이트 청크
+	Chunk []byte `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"` // Every following message.
 }
 
 func (*UploadFileRequest_Metadata) isUploadFileRequest_Payload() {}
@@ -380,7 +380,7 @@ type UploadFileResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Path           string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
 	TotalBytes     int64                  `protobuf:"varint,2,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
-	ChecksumSha256 string                 `protobuf:"bytes,3,opt,name=checksum_sha256,json=checksumSha256,proto3" json:"checksum_sha256,omitempty"`
+	ChecksumSha256 string                 `protobuf:"bytes,3,opt,name=checksum_sha256,json=checksumSha256,proto3" json:"checksum_sha256,omitempty"` // Hex SHA-256 of the stored content.
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -436,10 +436,9 @@ func (x *UploadFileResponse) GetChecksumSha256() string {
 	return ""
 }
 
-// ================= Batch Uploader Messages =================
 type BatchFileChunk struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	FileIndex     int32                  `protobuf:"varint,1,opt,name=file_index,json=fileIndex,proto3" json:"file_index,omitempty"` // BatchMetadata.files 의 인덱스 (0-based)
+	FileIndex     int32                  `protobuf:"varint,1,opt,name=file_index,json=fileIndex,proto3" json:"file_index,omitempty"` // Index into BatchMetadata.files (0-based).
 	Data          []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -604,11 +603,11 @@ type isUploadMultipleFilesRequest_Payload interface {
 }
 
 type UploadMultipleFilesRequest_Metadata struct {
-	Metadata *BatchMetadata `protobuf:"bytes,1,opt,name=metadata,proto3,oneof"` // 업로드할 전체 파일 목록 정보
+	Metadata *BatchMetadata `protobuf:"bytes,1,opt,name=metadata,proto3,oneof"` // First message of the stream.
 }
 
 type UploadMultipleFilesRequest_Chunk struct {
-	Chunk *BatchFileChunk `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"` // 각 파일별 청크 데이터
+	Chunk *BatchFileChunk `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"` // Every following message.
 }
 
 func (*UploadMultipleFilesRequest_Metadata) isUploadMultipleFilesRequest_Payload() {}
@@ -706,7 +705,7 @@ const file_media_proto_rawDesc = "" +
 	"\fDownloadFile\x12!.mediagateway.DownloadFileRequest\x1a\".mediagateway.DownloadFileResponse0\x01\x12Q\n" +
 	"\n" +
 	"UploadFile\x12\x1f.mediagateway.UploadFileRequest\x1a .mediagateway.UploadFileResponse(\x01\x12l\n" +
-	"\x13UploadMultipleFiles\x12(.mediagateway.UploadMultipleFilesRequest\x1a).mediagateway.UploadMultipleFilesResponse(\x01B&Z$github.com/donghquinn/mgsdk/protobufb\x06proto3"
+	"\x13UploadMultipleFiles\x12(.mediagateway.UploadMultipleFilesRequest\x1a).mediagateway.UploadMultipleFilesResponse(\x01B'Z%github.com/donghquinn/mgsdk/gatewaypbb\x06proto3"
 
 var (
 	file_media_proto_rawDescOnce sync.Once
