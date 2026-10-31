@@ -1,18 +1,18 @@
 # mgsdk
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/donghquinn/mgsdk.svg)](https://pkg.go.dev/github.com/donghquinn/mgsdk)
+[![Go Reference](https://pkg.go.dev/badge/github.com/dongmedia/mgsdk.svg)](https://pkg.go.dev/github.com/dongmedia/mgsdk)
 
 Go client for **mediagateway**, a media file gateway that stores videos, images
 and audio and serves them over HTTP (HLS, DASH, mp4).
 
 | Package | Purpose |
 |---|---|
-| [`mgsdk`](https://pkg.go.dev/github.com/donghquinn/mgsdk) | gRPC and REST client |
-| [`mgsdk/signature`](https://pkg.go.dev/github.com/donghquinn/mgsdk/signature) | Upload token signing, webhook verification |
-| [`mgsdk/gatewaypb`](https://pkg.go.dev/github.com/donghquinn/mgsdk/gatewaypb) | Generated protobuf code shared by the server and the client |
+| [`mgsdk`](https://pkg.go.dev/github.com/dongmedia/mgsdk) | gRPC and REST client |
+| [`mgsdk/signature`](https://pkg.go.dev/github.com/dongmedia/mgsdk/signature) | Upload token signing, webhook verification |
+| [`mgsdk/gatewaypb`](https://pkg.go.dev/github.com/dongmedia/mgsdk/gatewaypb) | Generated protobuf code shared by the server and the client |
 
 ```sh
-go get github.com/donghquinn/mgsdk
+go get github.com/dongmedia/mgsdk
 ```
 
 Requires Go 1.26 or later.

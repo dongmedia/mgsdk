@@ -36,8 +36,8 @@
 //
 // # Related packages
 //
-// [github.com/donghquinn/mgsdk/signature] signs upload tokens (for direct
+// [github.com/dongmedia/mgsdk/signature] signs upload tokens (for direct
 // browser uploads) and verifies webhook signatures.
-// [github.com/donghquinn/mgsdk/gatewaypb] holds the generated protobuf code
+// [github.com/dongmedia/mgsdk/gatewaypb] holds the generated protobuf code
 // shared by the gateway server and this client.
 package mgsdk

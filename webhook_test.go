@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/donghquinn/mgsdk/signature"
+	"github.com/dongmedia/mgsdk/signature"
 )
 
 func TestParseWebhook(t *testing.T) {

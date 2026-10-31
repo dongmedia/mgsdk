@@ -1,4 +1,4 @@
-module github.com/donghquinn/mgsdk
+module github.com/dongmedia/mgsdk
 
 go 1.26.0
 

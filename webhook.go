@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/donghquinn/mgsdk/signature"
+	"github.com/dongmedia/mgsdk/signature"
 )
 
 // Webhook event names.

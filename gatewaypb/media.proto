@@ -4,7 +4,7 @@ syntax = "proto3";
 // (/mediagateway.GatewayService/...). Do not rename them.
 package mediagateway;
 
-option go_package = "github.com/donghquinn/mgsdk/gatewaypb";
+option go_package = "github.com/dongmedia/mgsdk/gatewaypb";
 
 // GatewayService streams files to and from the gateway's media directory.
 //

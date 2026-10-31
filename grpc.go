@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	pb "github.com/donghquinn/mgsdk/gatewaypb"
+	pb "github.com/dongmedia/mgsdk/gatewaypb"
 )
 
 // ErrNoGRPC is returned by gRPC methods when the client has no gRPC address or connection.

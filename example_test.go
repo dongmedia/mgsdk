@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/donghquinn/mgsdk"
-	"github.com/donghquinn/mgsdk/signature"
+	"github.com/dongmedia/mgsdk"
+	"github.com/dongmedia/mgsdk/signature"
 )
 
 func ExampleNew() {
