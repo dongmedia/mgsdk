@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/donghquinn/mgapi/signature"
+	"github.com/donghquinn/mgsdk/signature"
 )
 
 const (

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	pb "github.com/donghquinn/mgapi/protobuf"
+	pb "github.com/donghquinn/mgsdk/protobuf"
 )
 
 var errNoGrpc = errors.New("mgapi: grpc address is not configured")

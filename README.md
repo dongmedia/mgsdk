@@ -1,6 +1,6 @@
 # mgapi
 
-mediagateway 클라이언트 및 공용 계약 모듈 (`github.com/donghquinn/mgapi`)
+mediagateway 클라이언트 및 공용 계약 모듈 (`github.com/donghquinn/mgsdk`)
 
 | 패키지 | 내용 |
 |---|---|

@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package mediagateway;
 
-option go_package = "github.com/donghquinn/mgapi/protobuf";
+option go_package = "github.com/donghquinn/mgsdk/protobuf";
 
 // 모든 path 는 서버의 MEDIA_PATH 기준 상대경로 (e.g. "video/<user_id>/<file_name>")
 // MEDIA_PATH 밖으로 벗어나는 경로 ("../", 절대경로) 는 거부된다.

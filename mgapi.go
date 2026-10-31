@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	pb "github.com/donghquinn/mgapi/protobuf"
+	pb "github.com/donghquinn/mgsdk/protobuf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"

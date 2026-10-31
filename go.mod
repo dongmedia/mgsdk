@@ -1,4 +1,4 @@
-module github.com/donghquinn/mgapi
+module github.com/donghquinn/mgsdk
 
 go 1.27.3
 
