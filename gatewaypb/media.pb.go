@@ -10,12 +10,11 @@
 package gatewaypb
 
 import (
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
-
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (
@@ -706,7 +705,7 @@ const file_media_proto_rawDesc = "" +
 	"\fDownloadFile\x12!.mediagateway.DownloadFileRequest\x1a\".mediagateway.DownloadFileResponse0\x01\x12Q\n" +
 	"\n" +
 	"UploadFile\x12\x1f.mediagateway.UploadFileRequest\x1a .mediagateway.UploadFileResponse(\x01\x12l\n" +
-	"\x13UploadMultipleFiles\x12(.mediagateway.UploadMultipleFilesRequest\x1a).mediagateway.UploadMultipleFilesResponse(\x01B'Z%github.com/dongmedia/mgsdk/gatewaypbb\x06proto3"
+	"\x13UploadMultipleFiles\x12(.mediagateway.UploadMultipleFilesRequest\x1a).mediagateway.UploadMultipleFilesResponse(\x01B&Z$github.com/dongmedia/mgsdk/gatewaypbb\x06proto3"
 
 var (
 	file_media_proto_rawDescOnce sync.Once
