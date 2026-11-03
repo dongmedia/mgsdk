@@ -28,8 +28,10 @@ func (c *Client) do(req *http.Request, token string, out any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &APIError{StatusCode: resp.StatusCode}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		// Errors from something other than the gateway, such as a reverse
+		// proxy's 502, carry no code: derive it from the HTTP status.
 		if json.Unmarshal(data, apiErr) != nil || apiErr.Code == "" {
-			apiErr.Code = http.StatusText(resp.StatusCode)
+			apiErr.Code = codeForHTTPStatus(resp.StatusCode).String()
 			apiErr.Message = strings.TrimSpace(string(data))
 		}
 		return apiErr
