@@ -3,6 +3,7 @@ package mgsdk_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/dongmedia/mgsdk"
 	"github.com/dongmedia/mgsdk/signature"
+	"google.golang.org/grpc/codes"
 )
 
 func ExampleNew() {
@@ -82,6 +84,55 @@ func ExampleClient_UploadChunked() {
 		log.Fatal(err)
 	}
 	fmt.Println(resp.File.Path, resp.File.URL)
+}
+
+// Resume an interrupted HTTP download by opening the file at the size
+// already on disk.
+func ExampleClient_OpenMedia() {
+	client, err := mgsdk.New(mgsdk.WithRESTURL("https://media.example.com"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	file, err := os.OpenFile("clip.mp4", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	body, info, err := client.OpenMedia(context.Background(), "video/user1/clip.mp4", stat.Size())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer body.Close()
+	if _, err := io.Copy(file, body); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(info.Size, info.ContentType)
+}
+
+// REST and gRPC failures carry the same gRPC codes.
+func ExampleCode() {
+	client, err := mgsdk.New(mgsdk.WithGRPCAddress("localhost:50051"), mgsdk.WithAPIKey("key"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	_, err = client.UploadLocalFile(context.Background(), "/tmp/out.mp4", "video/user1/out.mp4", false)
+	switch mgsdk.Code(err) {
+	case codes.OK:
+	case codes.AlreadyExists:
+		fmt.Println("already uploaded")
+	case codes.Unavailable:
+		fmt.Println("gateway unavailable, retry later")
+	default:
+		log.Fatal(err)
+	}
 }
 
 // A service issues an upload token so a browser can upload one file directly

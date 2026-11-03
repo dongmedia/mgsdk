@@ -42,6 +42,9 @@ func TestToken(t *testing.T) {
 	if _, err := SignToken(nil, claims); !errors.Is(err, ErrEmptyKey) {
 		t.Fatalf("expected ErrEmptyKey, got %v", err)
 	}
+	if _, err := SignToken(key, UploadClaims{UploadID: "u1", Kind: "video"}); !errors.Is(err, ErrNoExpiry) {
+		t.Fatalf("expected ErrNoExpiry, got %v", err)
+	}
 }
 
 func TestWebhook(t *testing.T) {

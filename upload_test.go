@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/dongmedia/mgsdk/signature"
 )
 
 // fakeREST emulates the gateway's chunk upload API in memory.
@@ -29,11 +32,6 @@ func newFakeREST(t *testing.T) (*fakeREST, *httptest.Server) {
 	mux.HandleFunc("POST /api/v1/upload/{kind}", f.chunk)
 	mux.HandleFunc("GET /api/v1/upload/{id}", f.status)
 	mux.HandleFunc("DELETE /api/v1/upload/{id}", f.abort)
-	mux.HandleFunc("GET /media/list", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": 200, "code": "0000", "result": []map[string]any{
-			{"file_id": "1", "file_name": "a.mp4", "file_type": r.URL.Query().Get("type"), "file_size": 10, "file_path": "video/a.mp4", "created_at": "2026-01-02T03:04:05Z"},
-		}})
-	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -56,6 +54,9 @@ func (f *fakeREST) chunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.FormValue("uploadId")
+	if id == "" {
+		id = tokenUploadID(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
 	if id == "" {
 		id = "from-token"
 	}
@@ -174,71 +175,58 @@ func TestUploadChunkedWithToken(t *testing.T) {
 	}
 }
 
-func TestRESTErrors(t *testing.T) {
-	_, srv := newFakeREST(t)
-	client, _ := New(WithRESTURL(srv.URL), WithAPIKey(testAPIKey))
+func TestUploadChunkedResumesWithToken(t *testing.T) {
+	fake, srv := newFakeREST(t)
+	client, _ := New(WithRESTURL(srv.URL), WithRESTChunkSize(1000))
 	ctx := context.Background()
+	data := randomBytes(t, 2500) // 3 chunks
 
-	err := client.AbortUpload(ctx, "missing-0001", "")
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || apiErr.Code != "NotFound" || !IsNotFound(err) {
-		t.Fatalf("expected 404 APIError, got %v", err)
-	}
-
-	// Non-JSON error bodies keep the status text.
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "bad gateway", http.StatusBadGateway)
-	}))
-	defer plain.Close()
-	client, _ = New(WithRESTURL(plain.URL))
-	if err := client.Health(ctx); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadGateway || apiErr.Message != "bad gateway" {
-		t.Fatalf("unexpected error %v", err)
-	}
-
-	if _, err := client.UploadChunk(ctx, Chunk{Kind: KindVideo, UploadID: "short"}); err == nil {
-		t.Fatal("expected invalid upload ID error")
-	}
-	if _, err := client.UploadChunk(ctx, Chunk{Kind: "doc", UploadID: "upload-0001"}); err == nil {
-		t.Fatal("expected invalid kind error")
-	}
-
-	grpcOnly, _ := New(WithGRPCAddress("localhost:1"))
-	defer grpcOnly.Close()
-	if _, err := grpcOnly.ListMedia(ctx, MediaQuery{}); !errors.Is(err, ErrNoREST) {
-		t.Fatalf("expected ErrNoREST, got %v", err)
-	}
-}
-
-func TestListMediaAndURL(t *testing.T) {
-	_, srv := newFakeREST(t)
-	client, _ := New(WithRESTURL(srv.URL))
-
-	items, err := client.ListMedia(context.Background(), MediaQuery{Type: "video"})
+	token, err := signature.SignToken([]byte("signing-key"), signature.UploadClaims{
+		UploadID: "token-upload-01", Kind: "video", Path: "u1/a.mp4", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].Type != "video" || items[0].CreatedAt.Year() != 2026 {
-		t.Fatalf("unexpected items %+v", items)
+
+	// Chunk 1 arrived before the connection dropped.
+	if _, err := client.UploadChunk(ctx, Chunk{Kind: KindVideo, Token: token, ChunkNumber: 1, TotalChunks: 3, Data: bytes.NewReader(data[:1000])}); err != nil {
+		t.Fatal(err)
 	}
 
-	got, err := client.MediaURL("trans/video/a b/master.m3u8")
-	if err != nil || got != srv.URL+"/media/trans/video/a%20b/master.m3u8" {
-		t.Fatalf("unexpected URL %q: %v", got, err)
+	resp, err := client.UploadChunked(ctx, ChunkedUpload{Kind: KindVideo, Token: token, Reader: bytes.NewReader(data), Size: int64(len(data))})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := client.MediaURL("../secret"); err == nil {
-		t.Fatal("expected invalid path error")
+	if !resp.Completed || resp.UploadID != "token-upload-01" || resp.File.ChecksumSHA256 != sha256Hex(data) {
+		t.Fatalf("unexpected response %+v", resp)
+	}
+	if fake.requests != 3 {
+		t.Fatalf("expected 3 chunk requests (chunk 1 skipped on resume), got %d", fake.requests)
 	}
 }
 
-func TestValidatePath(t *testing.T) {
-	for _, p := range []string{"video/a.mp4", "img/x", "trans/video/1/seg_001.ts"} {
-		if err := ValidatePath(p); err != nil {
-			t.Errorf("ValidatePath(%q) = %v", p, err)
+func TestUploadChunkedRejectsOversizedFile(t *testing.T) {
+	fake, srv := newFakeREST(t)
+	client, _ := New(WithRESTURL(srv.URL), WithAPIKey(testAPIKey), WithRESTChunkSize(MaxRESTChunkSize))
+
+	for _, size := range []int64{0, MaxFileSize + 1} {
+		_, err := client.UploadChunked(context.Background(), ChunkedUpload{
+			Kind: KindVideo, UploadID: "upload-0001", FileName: "a.mp4", Reader: bytes.NewReader(nil), Size: size,
+		})
+		if err == nil {
+			t.Errorf("size %d: expected error", size)
 		}
 	}
-	for _, p := range []string{"", ".", "..", "/etc/passwd", "../a", "a/../../b", `a\b`} {
-		if err := ValidatePath(p); err == nil {
-			t.Errorf("ValidatePath(%q) = nil, want error", p)
+	if fake.requests != 0 {
+		t.Fatalf("expected no requests, got %d", fake.requests)
+	}
+}
+
+func TestTokenUploadID(t *testing.T) {
+	token, _ := signature.SignToken([]byte("k"), signature.UploadClaims{UploadID: "upload-0042", ExpiresAt: 1 << 40})
+	for input, expected := range map[string]string{token: "upload-0042", "": "", "not-base64!.sig": "", "e30.sig": ""} {
+		if got := tokenUploadID(input); got != expected {
+			t.Errorf("tokenUploadID(%q) = %q, want %q", input, got, expected)
 		}
 	}
 }

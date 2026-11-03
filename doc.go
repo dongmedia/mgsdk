@@ -7,7 +7,8 @@
 //     [Client.UploadMultipleFiles], [Client.OpenDownload] and friends.
 //     Files are streamed in chunks, never held in memory.
 //   - REST, for resumable chunked uploads ([Client.UploadChunked]), upload
-//     status, media listing and media URLs.
+//     status and abort, and the public media endpoint: [Client.MediaURL] for
+//     players, [Client.StatMedia] and [Client.OpenMedia] for range downloads.
 //
 // Configure the client with options:
 //
@@ -25,14 +26,16 @@
 // # Paths
 //
 // Every remote path is relative to the gateway's media root, for example
-// "video/<user>/<file>.mp4". Absolute paths and paths that escape the root are
-// rejected by the client before any request is sent (see [ValidatePath]).
+// "video/<user>/<file>.mp4". Absolute paths, paths that escape the root and
+// paths with a segment starting with "." are rejected by the client before
+// any request is sent (see [ValidatePath]).
 //
 // # Errors
 //
-// gRPC methods return gRPC status errors; inspect them with
-// [google.golang.org/grpc/status.Code]. REST methods return [*APIError] for
-// non-2xx responses; [IsNotFound] reports a 404.
+// The gateway reports failures with gRPC status codes over both APIs: gRPC
+// methods return status errors, and REST methods return [*APIError] whose
+// Code is the gRPC code name. [Code] reads the code from either, so callers
+// can handle both alike; [IsNotFound] and [IsAlreadyExists] are shortcuts.
 //
 // # Related packages
 //

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	pb "github.com/dongmedia/mgsdk/gatewaypb"
 	"google.golang.org/grpc"
@@ -27,6 +26,9 @@ const (
 	MaxTotalChunks = 10000
 	// MaxBatchFiles is the largest number of files in one [Client.UploadMultipleFiles] call.
 	MaxBatchFiles = 64
+	// MaxFileSize is the largest file the gateway stores (5 GiB). An upload
+	// token's MaxSize can only lower it.
+	MaxFileSize int64 = 5 << 30
 )
 
 // Client calls a mediagateway server over gRPC, REST, or both.
@@ -157,18 +159,4 @@ func (c *Client) Close() error {
 		return nil
 	}
 	return c.conn.Close()
-}
-
-// FileInfo describes a stored file.
-type FileInfo struct {
-	Path       string
-	Size       int64 // Size of the whole file, regardless of the download offset.
-	ModifiedAt time.Time
-}
-
-// UploadResult describes a file stored by a gRPC upload.
-type UploadResult struct {
-	Path           string
-	Size           int64
-	ChecksumSHA256 string // Hex SHA-256 of the stored content.
 }

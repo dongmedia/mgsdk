@@ -15,9 +15,6 @@ import (
 	pb "github.com/dongmedia/mgsdk/gatewaypb"
 )
 
-// ErrNoGRPC is returned by gRPC methods when the client has no gRPC address or connection.
-var ErrNoGRPC = errors.New("mgsdk: gRPC is not configured")
-
 // apiKeyCredentials sends the API key as "authorization: Bearer <key>" metadata.
 type apiKeyCredentials struct {
 	key        string
@@ -35,6 +32,13 @@ func (a apiKeyCredentials) RequireTransportSecurity() bool {
 }
 
 // ================= Download =================
+
+// FileInfo describes a stored file.
+type FileInfo struct {
+	Path       string
+	Size       int64 // Size of the whole file, regardless of the download offset.
+	ModifiedAt time.Time
+}
 
 // OpenDownload starts downloading remotePath from byte offset and returns a
 // reader of the remaining content.
@@ -155,9 +159,21 @@ func (r *downloadReader) Close() error {
 type Upload struct {
 	Path        string    // Destination, relative to the media root (e.g. "video/<user>/<file>").
 	Reader      io.Reader // Content to upload.
-	Size        int64     // When > 0, the gateway rejects content of a different size.
+	Size        int64     // When > 0, the gateway rejects content of a different size. At most MaxFileSize.
 	ContentType string
 	Overwrite   bool // When false, an existing file fails with codes.AlreadyExists.
+	// ChecksumSHA256 is the optional hex SHA-256 of the content. When set, the
+	// gateway verifies it before storing the file and fails with
+	// codes.DataLoss on a mismatch. Without it, the client can only detect
+	// corruption after the file is stored.
+	ChecksumSHA256 string
+}
+
+// UploadResult describes a file stored by a gRPC upload.
+type UploadResult struct {
+	Path           string
+	Size           int64
+	ChecksumSHA256 string // Hex SHA-256 of the stored content.
 }
 
 // UploadFile streams one file to the gateway. The gateway stores it only once
@@ -167,7 +183,7 @@ func (c *Client) UploadFile(ctx context.Context, upload Upload) (*UploadResult, 
 	if c.grpc == nil {
 		return nil, ErrNoGRPC
 	}
-	if err := ValidatePath(upload.Path); err != nil {
+	if err := validateUpload(upload); err != nil {
 		return nil, err
 	}
 
@@ -233,7 +249,7 @@ func (c *Client) UploadMultipleFiles(ctx context.Context, uploads []Upload) ([]U
 
 	files := make([]*pb.FileMetadata, len(uploads))
 	for i, upload := range uploads {
-		if err := ValidatePath(upload.Path); err != nil {
+		if err := validateUpload(upload); err != nil {
 			return nil, err
 		}
 		files[i] = fileMetadata(upload)
@@ -288,11 +304,28 @@ func (c *Client) UploadMultipleFiles(ctx context.Context, uploads []Upload) ([]U
 
 func fileMetadata(upload Upload) *pb.FileMetadata {
 	return &pb.FileMetadata{
-		Path:         upload.Path,
-		ContentType:  upload.ContentType,
-		ExpectedSize: upload.Size,
-		Overwrite:    upload.Overwrite,
+		Path:           upload.Path,
+		ContentType:    upload.ContentType,
+		ExpectedSize:   upload.Size,
+		Overwrite:      upload.Overwrite,
+		ChecksumSha256: upload.ChecksumSHA256,
 	}
+}
+
+// validateUpload checks an upload before any data is sent.
+func validateUpload(upload Upload) error {
+	if err := ValidatePath(upload.Path); err != nil {
+		return err
+	}
+	if upload.Size < 0 || upload.Size > MaxFileSize {
+		return fmt.Errorf("mgsdk: size of %s must be between 0 and %d, got %d", upload.Path, MaxFileSize, upload.Size)
+	}
+	if upload.ChecksumSHA256 != "" {
+		if sum, err := hex.DecodeString(upload.ChecksumSHA256); err != nil || len(sum) != sha256.Size {
+			return fmt.Errorf("mgsdk: checksum of %s is not a hex SHA-256: %q", upload.Path, upload.ChecksumSHA256)
+		}
+	}
+	return nil
 }
 
 func uploadResult(resp *pb.UploadFileResponse) *UploadResult {
