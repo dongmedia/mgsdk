@@ -10,12 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 )
-
-// ErrNoREST is returned by REST methods when the client has no REST URL.
-var ErrNoREST = errors.New("mgsdk: REST URL is not configured")
 
 // UploadKind selects a REST upload endpoint. Each kind has its own directory
 // under the media root and its own accepted formats.
@@ -27,25 +23,6 @@ const (
 	KindImage UploadKind = "image" // Stored under img/. Content must be an image.
 	KindAudio UploadKind = "audio" // Stored under audio/. Accepts .mp3 .m4a .aac .wav .flac .ogg.
 )
-
-// APIError is a non-2xx response from the REST API.
-type APIError struct {
-	StatusCode int    `json:"-"`
-	Code       string `json:"code"`    // gRPC-style code name, such as "NotFound", or an API-specific code.
-	Message    string `json:"message"` // Human-readable reason.
-}
-
-func (e *APIError) Error() string {
-	return fmt.Sprintf("mgsdk: %d %s: %s", e.StatusCode, e.Code, e.Message)
-}
-
-// IsNotFound reports whether err is a REST 404 response.
-func IsNotFound(err error) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
-}
-
-// ================= Chunk upload =================
 
 // Chunk is one chunk of a REST upload.
 //
@@ -282,115 +259,4 @@ func (c *Client) AbortUpload(ctx context.Context, uploadID, token string) error 
 		return err
 	}
 	return c.do(req, token, nil)
-}
-
-// ================= Media =================
-
-// MediaQuery filters [Client.ListMedia]. Empty fields match everything.
-type MediaQuery struct {
-	Name      string // Exact file name.
-	Type      string // "video", "image" or "audio".
-	UserID    string
-	Extension string // "mp4" or ".mp4".
-}
-
-// MediaItem is a stored file.
-type MediaItem struct {
-	ID        string    `json:"file_id"`
-	Name      string    `json:"file_name"`
-	Type      string    `json:"file_type"`
-	Size      int64     `json:"file_size"`
-	Path      string    `json:"file_path"`
-	UserID    *string   `json:"user_id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// ListMedia lists stored files, newest first.
-func (c *Client) ListMedia(ctx context.Context, query MediaQuery) ([]MediaItem, error) {
-	if c.restURL == "" {
-		return nil, ErrNoREST
-	}
-	params := url.Values{}
-	for key, value := range map[string]string{"name": query.Name, "type": query.Type, "user": query.UserID, "ext": query.Extension} {
-		if value != "" {
-			params.Set(key, value)
-		}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/media/list?"+params.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	var resp struct {
-		Result []MediaItem `json:"result"`
-	}
-	if err := c.do(req, "", &resp); err != nil {
-		return nil, err
-	}
-	return resp.Result, nil
-}
-
-// MediaURL returns the public URL of a stored file, such as an HLS playlist
-// ("trans/video/<id>/master.m3u8"). Media URLs need no authentication.
-func (c *Client) MediaURL(mediaPath string) (string, error) {
-	if c.restURL == "" {
-		return "", ErrNoREST
-	}
-	if err := ValidatePath(mediaPath); err != nil {
-		return "", err
-	}
-	segments := strings.Split(mediaPath, "/")
-	for i, segment := range segments {
-		segments[i] = url.PathEscape(segment)
-	}
-	return c.restURL + "/media/" + strings.Join(segments, "/"), nil
-}
-
-// Health checks that the gateway's HTTP server is up.
-func (c *Client) Health(ctx context.Context) error {
-	if c.restURL == "" {
-		return ErrNoREST
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/health", nil)
-	if err != nil {
-		return err
-	}
-	return c.do(req, "", nil)
-}
-
-// do sends req, authenticating with token or else the API key, and decodes a
-// JSON response into out. Non-2xx responses become *APIError.
-func (c *Client) do(req *http.Request, token string, out any) error {
-	credential := token
-	if credential == "" {
-		credential = c.apiKey
-	}
-	if credential != "" {
-		req.Header.Set("Authorization", "Bearer "+credential)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr := &APIError{StatusCode: resp.StatusCode}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		if json.Unmarshal(data, apiErr) != nil || apiErr.Code == "" {
-			apiErr.Code = http.StatusText(resp.StatusCode)
-			apiErr.Message = strings.TrimSpace(string(data))
-		}
-		return apiErr
-	}
-
-	if out == nil {
-		return nil
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("mgsdk: decode %s %s response: %w", req.Method, req.URL.Path, err)
-	}
-	return nil
 }

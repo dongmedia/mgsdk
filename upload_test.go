@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -171,74 +170,5 @@ func TestUploadChunkedWithToken(t *testing.T) {
 	}
 	if !resp.Completed || fake.auths[0] != "Bearer signed-token" {
 		t.Fatalf("token was not used: %+v %v", resp, fake.auths)
-	}
-}
-
-func TestRESTErrors(t *testing.T) {
-	_, srv := newFakeREST(t)
-	client, _ := New(WithRESTURL(srv.URL), WithAPIKey(testAPIKey))
-	ctx := context.Background()
-
-	err := client.AbortUpload(ctx, "missing-0001", "")
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound || apiErr.Code != "NotFound" || !IsNotFound(err) {
-		t.Fatalf("expected 404 APIError, got %v", err)
-	}
-
-	// Non-JSON error bodies keep the status text.
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "bad gateway", http.StatusBadGateway)
-	}))
-	defer plain.Close()
-	client, _ = New(WithRESTURL(plain.URL))
-	if err := client.Health(ctx); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadGateway || apiErr.Message != "bad gateway" {
-		t.Fatalf("unexpected error %v", err)
-	}
-
-	if _, err := client.UploadChunk(ctx, Chunk{Kind: KindVideo, UploadID: "short"}); err == nil {
-		t.Fatal("expected invalid upload ID error")
-	}
-	if _, err := client.UploadChunk(ctx, Chunk{Kind: "doc", UploadID: "upload-0001"}); err == nil {
-		t.Fatal("expected invalid kind error")
-	}
-
-	grpcOnly, _ := New(WithGRPCAddress("localhost:1"))
-	defer grpcOnly.Close()
-	if _, err := grpcOnly.ListMedia(ctx, MediaQuery{}); !errors.Is(err, ErrNoREST) {
-		t.Fatalf("expected ErrNoREST, got %v", err)
-	}
-}
-
-func TestListMediaAndURL(t *testing.T) {
-	_, srv := newFakeREST(t)
-	client, _ := New(WithRESTURL(srv.URL))
-
-	items, err := client.ListMedia(context.Background(), MediaQuery{Type: "video"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 || items[0].Type != "video" || items[0].CreatedAt.Year() != 2026 {
-		t.Fatalf("unexpected items %+v", items)
-	}
-
-	got, err := client.MediaURL("trans/video/a b/master.m3u8")
-	if err != nil || got != srv.URL+"/media/trans/video/a%20b/master.m3u8" {
-		t.Fatalf("unexpected URL %q: %v", got, err)
-	}
-	if _, err := client.MediaURL("../secret"); err == nil {
-		t.Fatal("expected invalid path error")
-	}
-}
-
-func TestValidatePath(t *testing.T) {
-	for _, p := range []string{"video/a.mp4", "img/x", "trans/video/1/seg_001.ts"} {
-		if err := ValidatePath(p); err != nil {
-			t.Errorf("ValidatePath(%q) = %v", p, err)
-		}
-	}
-	for _, p := range []string{"", ".", "..", "/etc/passwd", "../a", "a/../../b", `a\b`} {
-		if err := ValidatePath(p); err == nil {
-			t.Errorf("ValidatePath(%q) = nil, want error", p)
-		}
 	}
 }

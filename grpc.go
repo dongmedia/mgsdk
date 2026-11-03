@@ -15,9 +15,6 @@ import (
 	pb "github.com/dongmedia/mgsdk/gatewaypb"
 )
 
-// ErrNoGRPC is returned by gRPC methods when the client has no gRPC address or connection.
-var ErrNoGRPC = errors.New("mgsdk: gRPC is not configured")
-
 // apiKeyCredentials sends the API key as "authorization: Bearer <key>" metadata.
 type apiKeyCredentials struct {
 	key        string
@@ -35,6 +32,13 @@ func (a apiKeyCredentials) RequireTransportSecurity() bool {
 }
 
 // ================= Download =================
+
+// FileInfo describes a stored file.
+type FileInfo struct {
+	Path       string
+	Size       int64 // Size of the whole file, regardless of the download offset.
+	ModifiedAt time.Time
+}
 
 // OpenDownload starts downloading remotePath from byte offset and returns a
 // reader of the remaining content.
@@ -158,6 +162,13 @@ type Upload struct {
 	Size        int64     // When > 0, the gateway rejects content of a different size.
 	ContentType string
 	Overwrite   bool // When false, an existing file fails with codes.AlreadyExists.
+}
+
+// UploadResult describes a file stored by a gRPC upload.
+type UploadResult struct {
+	Path           string
+	Size           int64
+	ChecksumSHA256 string // Hex SHA-256 of the stored content.
 }
 
 // UploadFile streams one file to the gateway. The gateway stores it only once
