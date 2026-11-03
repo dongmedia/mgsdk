@@ -1,0 +1,24 @@
+version: 2
+
+# A library: the release is the tag itself, plus a GitHub Release with notes.
+builds:
+  - skip: true
+
+release:
+  prerelease: auto # v1.2.0-rc.1 is marked as a prerelease
+  header: |
+    ```sh
+    go get github.com/dongmedia/mgsdk@{{ .Tag }}
+    ```
+
+    Breaking changes and upgrade notes are in [CHANGELOG.md](https://github.com/dongmedia/mgsdk/blob/{{ .Tag }}/CHANGELOG.md).
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+      - "^Merge "
