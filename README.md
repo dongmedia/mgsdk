@@ -63,7 +63,6 @@ resp, err := client.UploadChunked(ctx, mgsdk.ChunkedUpload{
 	Size:     stat.Size(),
 })
 
-items, err := client.ListMedia(ctx, mgsdk.MediaQuery{UserID: "user1", Type: "video"})
 playURL, err := client.MediaURL("trans/video/v1/master.m3u8")
 ```
 

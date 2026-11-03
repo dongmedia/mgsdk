@@ -84,7 +84,7 @@ func TestRESTErrors(t *testing.T) {
 
 	grpcOnly, _ := New(WithGRPCAddress("localhost:1"))
 	defer grpcOnly.Close()
-	if _, err := grpcOnly.ListMedia(ctx, MediaQuery{}); !errors.Is(err, ErrNoREST) {
+	if err := grpcOnly.Health(ctx); !errors.Is(err, ErrNoREST) {
 		t.Fatalf("expected ErrNoREST, got %v", err)
 	}
 }

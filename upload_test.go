@@ -28,11 +28,6 @@ func newFakeREST(t *testing.T) (*fakeREST, *httptest.Server) {
 	mux.HandleFunc("POST /api/v1/upload/{kind}", f.chunk)
 	mux.HandleFunc("GET /api/v1/upload/{id}", f.status)
 	mux.HandleFunc("DELETE /api/v1/upload/{id}", f.abort)
-	mux.HandleFunc("GET /media/list", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": 200, "code": "0000", "result": []map[string]any{
-			{"file_id": "1", "file_name": "a.mp4", "file_type": r.URL.Query().Get("type"), "file_size": 10, "file_path": "video/a.mp4", "created_at": "2026-01-02T03:04:05Z"},
-		}})
-	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return f, srv
