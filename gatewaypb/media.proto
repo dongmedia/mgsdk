@@ -1,27 +1,40 @@
-syntax = "proto3";
-
+// mediagateway gRPC API.
+//
+// This is a copy of the gateway's api/gatewaypb/media.proto, which is the source
+// of truth. Only option go_package differs; keep everything else in sync and run
+// `make proto` after copying.
+//
 // The proto package and service names are part of the wire protocol
 // (/mediagateway.GatewayService/...). Do not rename them.
+//
+// Every `path` is relative to the gateway's MEDIA_PATH, e.g. "video/<user_id>/clip.mp4".
+// Paths that escape MEDIA_PATH ("../", absolute paths) or contain a segment starting
+// with "." are rejected with INVALID_ARGUMENT.
+//
+// Authentication: when the gateway has GATEWAY_API_KEY set, every call must carry the
+// metadata `authorization: Bearer <GATEWAY_API_KEY>`.
+
+syntax = "proto3";
+
 package mediagateway;
 
 option go_package = "github.com/dongmedia/mgsdk/gatewaypb";
 
-// GatewayService streams files to and from the gateway's media directory.
-//
-// Every path is relative to the server's MEDIA_PATH (e.g. "video/<user_id>/<file_name>").
-// Paths that escape MEDIA_PATH ("../", absolute paths) are rejected with INVALID_ARGUMENT.
 service GatewayService {
-  // DownloadFile streams a file from the server.
-  // The first message carries FileInfo; every following message carries a chunk.
+  // DownloadFile streams a stored file to the client.
+  // The first message is FileInfo; every following message is a byte chunk (<= 1 MiB).
+  // The stream ends with io.EOF on the client once the whole file has been sent.
   rpc DownloadFile(DownloadFileRequest) returns (stream DownloadFileResponse);
 
-  // UploadFile streams one file to the server.
-  // Send FileMetadata first, then chunks, then CloseAndRecv for the result.
+  // UploadFile stores one file.
+  // Send FileMetadata first, then the bytes as chunks, then CloseAndRecv for the result.
+  // Data is written to a temporary file and only moved to `path` after the size and
+  // checksum checks pass, so a failed upload never leaves a partial file behind.
   rpc UploadFile(stream UploadFileRequest) returns (UploadFileResponse);
 
-  // UploadMultipleFiles streams several files in one call.
-  // Send BatchMetadata first, then chunks tagged with their file_index.
-  // Either every file is stored or none is.
+  // UploadMultipleFiles stores up to 64 files in one stream, all or nothing.
+  // Send BatchMetadata first, then chunks tagged with the file's index in
+  // BatchMetadata.files. Chunks of different files may be interleaved.
   rpc UploadMultipleFiles(stream UploadMultipleFilesRequest) returns (UploadMultipleFilesResponse);
 }
 
@@ -29,49 +42,49 @@ service GatewayService {
 
 message DownloadFileRequest {
   string path = 1;
-  int64 offset = 2; // Byte offset to resume from. 0 starts at the beginning.
+  int64 offset = 2; // resume position in bytes; 0 starts from the beginning
 }
 
 message FileInfo {
   string path = 1;
-  int64 size = 2;          // Size of the whole file, regardless of offset.
-  int64 modified_unix = 3; // Modification time in unix seconds.
+  int64 size = 2; // size of the whole file, regardless of offset
+  int64 modified_unix = 3;
 }
 
 message DownloadFileResponse {
   oneof payload {
-    FileInfo info = 1; // First message of the stream.
-    bytes chunk = 2;   // Every following message.
+    FileInfo info = 1; // first message of the stream
+    bytes chunk = 2;   // every following message
   }
 }
 
 // ================= Upload =================
 
 message FileMetadata {
-  string path = 1;            // Destination path.
-  string content_type = 2;
-  int64 expected_size = 3;    // When > 0, the received size must match.
-  string checksum_sha256 = 4; // Optional hex SHA-256. When set, the received data must match.
-  bool overwrite = 5;         // When false, an existing file fails with ALREADY_EXISTS.
+  string path = 1;            // destination path
+  string content_type = 2;    // informational; not used by the gateway
+  int64 expected_size = 3;    // if > 0, the received size must match exactly
+  string checksum_sha256 = 4; // optional hex SHA-256; if set, the received data must match
+  bool overwrite = 5;         // if false, an existing file at path fails with ALREADY_EXISTS
 }
 
 message UploadFileRequest {
   oneof payload {
-    FileMetadata metadata = 1; // First message of the stream.
-    bytes chunk = 2;           // Every following message.
+    FileMetadata metadata = 1; // first message of the stream
+    bytes chunk = 2;           // every following message
   }
 }
 
 message UploadFileResponse {
   string path = 1;
   int64 total_bytes = 2;
-  string checksum_sha256 = 3; // Hex SHA-256 of the stored content.
+  string checksum_sha256 = 3; // hex SHA-256 computed by the gateway
 }
 
 // ================= Batch upload =================
 
 message BatchFileChunk {
-  int32 file_index = 1; // Index into BatchMetadata.files (0-based).
+  int32 file_index = 1; // 0-based index into BatchMetadata.files
   bytes data = 2;
 }
 
@@ -81,11 +94,11 @@ message BatchMetadata {
 
 message UploadMultipleFilesRequest {
   oneof payload {
-    BatchMetadata metadata = 1; // First message of the stream.
-    BatchFileChunk chunk = 2;   // Every following message.
+    BatchMetadata metadata = 1; // first message of the stream
+    BatchFileChunk chunk = 2;   // every following message
   }
 }
 
 message UploadMultipleFilesResponse {
-  repeated UploadFileResponse uploaded_files = 1;
+  repeated UploadFileResponse uploaded_files = 1; // same order as BatchMetadata.files
 }
