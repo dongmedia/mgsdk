@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -139,6 +140,9 @@ func (g *fakeGateway) store(meta *pb.FileMetadata, data []byte) (*pb.UploadFileR
 	}
 	if meta.GetExpectedSize() > 0 && meta.GetExpectedSize() != int64(len(data)) {
 		return nil, status.Error(codes.DataLoss, "size mismatch")
+	}
+	if meta.GetChecksumSha256() != "" && !strings.EqualFold(meta.GetChecksumSha256(), sha256Hex(data)) {
+		return nil, status.Error(codes.DataLoss, "checksum mismatch")
 	}
 	g.files[meta.GetPath()] = data
 
@@ -340,6 +344,49 @@ func TestLocalReadErrorDoesNotStore(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("disk failure") }
+
+func TestUploadFileChecksum(t *testing.T) {
+	ctx := context.Background()
+	client, gw := newGRPCTestClient(t, testAPIKey)
+	data := randomBytes(t, 3*GRPCChunkSize/2)
+
+	tests := []struct {
+		name         string
+		checksum     string
+		expectedCode codes.Code
+		expectStored bool
+	}{
+		{name: "matching checksum", checksum: sha256Hex(data), expectedCode: codes.OK, expectStored: true},
+		{name: "uppercase checksum", checksum: strings.ToUpper(sha256Hex(data)), expectedCode: codes.OK, expectStored: true},
+		{name: "mismatched checksum is not stored", checksum: sha256Hex([]byte("other")), expectedCode: codes.DataLoss},
+		{name: "malformed checksum fails before sending", checksum: "abc", expectedCode: codes.Unknown},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			remote := fmt.Sprintf("video/checksum-%d.mp4", i)
+			_, err := client.UploadFile(ctx, Upload{Path: remote, Reader: bytes.NewReader(data), ChecksumSHA256: tt.checksum})
+			if Code(err) != tt.expectedCode {
+				t.Fatalf("UploadFile: code %v (%v), want %v", Code(err), err, tt.expectedCode)
+			}
+			gw.mu.Lock()
+			_, stored := gw.files[remote]
+			gw.mu.Unlock()
+			if stored != tt.expectStored {
+				t.Fatalf("stored = %v, want %v", stored, tt.expectStored)
+			}
+		})
+	}
+
+	if _, err := client.UploadFile(ctx, Upload{Path: "video/huge.mp4", Reader: bytes.NewReader(nil), Size: MaxFileSize + 1}); err == nil || Code(err) != codes.Unknown {
+		t.Fatalf("oversized upload: expected a local error, got %v", err)
+	}
+
+	// The batch path sends the checksum too.
+	_, err := client.UploadMultipleFiles(ctx, []Upload{{Path: "video/batch.mp4", Reader: bytes.NewReader(data), ChecksumSHA256: sha256Hex(nil)}})
+	if Code(err) != codes.DataLoss {
+		t.Fatalf("UploadMultipleFiles: expected DataLoss, got %v", err)
+	}
+}
 
 func TestNewRequiresEndpoint(t *testing.T) {
 	if _, err := New(); err == nil {
