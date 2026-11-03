@@ -159,7 +159,7 @@ func (r *downloadReader) Close() error {
 type Upload struct {
 	Path        string    // Destination, relative to the media root (e.g. "video/<user>/<file>").
 	Reader      io.Reader // Content to upload.
-	Size        int64     // When > 0, the gateway rejects content of a different size.
+	Size        int64     // When > 0, the gateway rejects content of a different size. At most MaxFileSize.
 	ContentType string
 	Overwrite   bool // When false, an existing file fails with codes.AlreadyExists.
 	// ChecksumSHA256 is the optional hex SHA-256 of the content. When set, the
@@ -316,6 +316,9 @@ func fileMetadata(upload Upload) *pb.FileMetadata {
 func validateUpload(upload Upload) error {
 	if err := ValidatePath(upload.Path); err != nil {
 		return err
+	}
+	if upload.Size < 0 || upload.Size > MaxFileSize {
+		return fmt.Errorf("mgsdk: size of %s must be between 0 and %d, got %d", upload.Path, MaxFileSize, upload.Size)
 	}
 	if upload.ChecksumSHA256 != "" {
 		if sum, err := hex.DecodeString(upload.ChecksumSHA256); err != nil || len(sum) != sha256.Size {

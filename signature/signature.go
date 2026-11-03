@@ -44,6 +44,7 @@ var (
 	ErrMalformed = errors.New("signature: malformed upload token")
 	ErrSignature = errors.New("signature: invalid upload token signature")
 	ErrExpired   = errors.New("signature: upload token expired")
+	ErrNoExpiry  = errors.New("signature: upload token has no expiry")
 
 	ErrWebhookMalformed = errors.New("signature: malformed webhook signature headers")
 	ErrWebhookSignature = errors.New("signature: invalid webhook signature")
@@ -67,6 +68,10 @@ type UploadClaims struct {
 func SignToken(key []byte, claims UploadClaims) (string, error) {
 	if len(key) == 0 {
 		return "", ErrEmptyKey
+	}
+	// The gateway treats a token without exp as expired.
+	if claims.ExpiresAt <= 0 {
+		return "", ErrNoExpiry
 	}
 	data, err := json.Marshal(claims)
 	if err != nil {

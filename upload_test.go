@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/dongmedia/mgsdk/signature"
 )
 
 // fakeREST emulates the gateway's chunk upload API in memory.
@@ -50,6 +54,9 @@ func (f *fakeREST) chunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.FormValue("uploadId")
+	if id == "" {
+		id = tokenUploadID(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
 	if id == "" {
 		id = "from-token"
 	}
@@ -165,5 +172,61 @@ func TestUploadChunkedWithToken(t *testing.T) {
 	}
 	if !resp.Completed || fake.auths[0] != "Bearer signed-token" {
 		t.Fatalf("token was not used: %+v %v", resp, fake.auths)
+	}
+}
+
+func TestUploadChunkedResumesWithToken(t *testing.T) {
+	fake, srv := newFakeREST(t)
+	client, _ := New(WithRESTURL(srv.URL), WithRESTChunkSize(1000))
+	ctx := context.Background()
+	data := randomBytes(t, 2500) // 3 chunks
+
+	token, err := signature.SignToken([]byte("signing-key"), signature.UploadClaims{
+		UploadID: "token-upload-01", Kind: "video", Path: "u1/a.mp4", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Chunk 1 arrived before the connection dropped.
+	if _, err := client.UploadChunk(ctx, Chunk{Kind: KindVideo, Token: token, ChunkNumber: 1, TotalChunks: 3, Data: bytes.NewReader(data[:1000])}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := client.UploadChunked(ctx, ChunkedUpload{Kind: KindVideo, Token: token, Reader: bytes.NewReader(data), Size: int64(len(data))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Completed || resp.UploadID != "token-upload-01" || resp.File.ChecksumSHA256 != sha256Hex(data) {
+		t.Fatalf("unexpected response %+v", resp)
+	}
+	if fake.requests != 3 {
+		t.Fatalf("expected 3 chunk requests (chunk 1 skipped on resume), got %d", fake.requests)
+	}
+}
+
+func TestUploadChunkedRejectsOversizedFile(t *testing.T) {
+	fake, srv := newFakeREST(t)
+	client, _ := New(WithRESTURL(srv.URL), WithAPIKey(testAPIKey), WithRESTChunkSize(MaxRESTChunkSize))
+
+	for _, size := range []int64{0, MaxFileSize + 1} {
+		_, err := client.UploadChunked(context.Background(), ChunkedUpload{
+			Kind: KindVideo, UploadID: "upload-0001", FileName: "a.mp4", Reader: bytes.NewReader(nil), Size: size,
+		})
+		if err == nil {
+			t.Errorf("size %d: expected error", size)
+		}
+	}
+	if fake.requests != 0 {
+		t.Fatalf("expected no requests, got %d", fake.requests)
+	}
+}
+
+func TestTokenUploadID(t *testing.T) {
+	token, _ := signature.SignToken([]byte("k"), signature.UploadClaims{UploadID: "upload-0042", ExpiresAt: 1 << 40})
+	for input, expected := range map[string]string{token: "upload-0042", "": "", "not-base64!.sig": "", "e30.sig": ""} {
+		if got := tokenUploadID(input); got != expected {
+			t.Errorf("tokenUploadID(%q) = %q, want %q", input, got, expected)
+		}
 	}
 }

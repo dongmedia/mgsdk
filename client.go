@@ -26,6 +26,9 @@ const (
 	MaxTotalChunks = 10000
 	// MaxBatchFiles is the largest number of files in one [Client.UploadMultipleFiles] call.
 	MaxBatchFiles = 64
+	// MaxFileSize is the largest file the gateway stores (5 GiB). An upload
+	// token's MaxSize can only lower it.
+	MaxFileSize int64 = 5 << 30
 )
 
 // Client calls a mediagateway server over gRPC, REST, or both.

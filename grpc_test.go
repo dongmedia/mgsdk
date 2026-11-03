@@ -377,6 +377,10 @@ func TestUploadFileChecksum(t *testing.T) {
 		})
 	}
 
+	if _, err := client.UploadFile(ctx, Upload{Path: "video/huge.mp4", Reader: bytes.NewReader(nil), Size: MaxFileSize + 1}); err == nil || Code(err) != codes.Unknown {
+		t.Fatalf("oversized upload: expected a local error, got %v", err)
+	}
+
 	// The batch path sends the checksum too.
 	_, err := client.UploadMultipleFiles(ctx, []Upload{{Path: "video/batch.mp4", Reader: bytes.NewReader(data), ChecksumSHA256: sha256Hex(nil)}})
 	if Code(err) != codes.DataLoss {

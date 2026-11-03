@@ -2,6 +2,7 @@ package mgsdk
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/dongmedia/mgsdk/signature"
 )
 
 // UploadKind selects a REST upload endpoint. Each kind has its own directory
@@ -77,13 +81,8 @@ func (c *Client) UploadChunk(ctx context.Context, chunk Chunk) (*ChunkResponse, 
 	if c.restURL == "" {
 		return nil, ErrNoREST
 	}
-	if err := validateKind(chunk.Kind); err != nil {
+	if err := validateChunk(chunk); err != nil {
 		return nil, err
-	}
-	if chunk.Token == "" {
-		if err := ValidateUploadID(chunk.UploadID); err != nil {
-			return nil, err
-		}
 	}
 
 	fields := [][2]string{
@@ -160,21 +159,25 @@ type ChunkedUpload struct {
 // UploadChunked splits a file into chunks (see [WithRESTChunkSize]), sends
 // them in order, and returns the response to the last one.
 //
-// When UploadID is set and the gateway still holds an upload with that ID and
-// the same chunk count, chunks it already has are skipped, so calling
-// UploadChunked again after a failure resumes the upload.
+// When the gateway still holds an upload with the same ID (UploadID, or the
+// token's upload ID) and chunk count, chunks it already has are skipped, so
+// calling UploadChunked again after a failure resumes the upload.
 func (c *Client) UploadChunked(ctx context.Context, upload ChunkedUpload) (*ChunkResponse, error) {
-	if upload.Size <= 0 {
-		return nil, errors.New("mgsdk: upload size must be greater than 0")
+	if upload.Size <= 0 || upload.Size > MaxFileSize {
+		return nil, fmt.Errorf("mgsdk: upload size must be between 1 and %d, got %d", MaxFileSize, upload.Size)
 	}
 	totalChunks := int((upload.Size + c.restChunkSize - 1) / c.restChunkSize)
 	if totalChunks > MaxTotalChunks {
 		return nil, fmt.Errorf("mgsdk: %d chunks exceed the limit of %d; use a larger chunk size", totalChunks, MaxTotalChunks)
 	}
 
+	uploadID := upload.UploadID
+	if uploadID == "" && upload.Token != "" {
+		uploadID = tokenUploadID(upload.Token)
+	}
 	received := map[int]bool{}
-	if upload.UploadID != "" {
-		status, err := c.UploadStatus(ctx, upload.UploadID, upload.Token)
+	if uploadID != "" {
+		status, err := c.UploadStatus(ctx, uploadID, upload.Token)
 		switch {
 		case err == nil && status.TotalChunks == totalChunks:
 			for _, n := range status.ReceivedChunks {
@@ -237,6 +240,9 @@ func (c *Client) UploadStatus(ctx context.Context, uploadID, token string) (*Upl
 	if c.restURL == "" {
 		return nil, ErrNoREST
 	}
+	if err := ValidateUploadID(uploadID); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.restURL+"/api/v1/upload/"+url.PathEscape(uploadID), nil)
 	if err != nil {
 		return nil, err
@@ -254,9 +260,28 @@ func (c *Client) AbortUpload(ctx context.Context, uploadID, token string) error 
 	if c.restURL == "" {
 		return ErrNoREST
 	}
+	if err := ValidateUploadID(uploadID); err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.restURL+"/api/v1/upload/"+url.PathEscape(uploadID), nil)
 	if err != nil {
 		return err
 	}
 	return c.do(req, token, nil)
+}
+
+// tokenUploadID reads the upload ID from an upload token's payload, so a
+// token upload can be resumed. It does not verify the token; the gateway
+// does. It returns "" for a malformed token.
+func tokenUploadID(token string) string {
+	payload, _, _ := strings.Cut(token, ".")
+	data, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return ""
+	}
+	var claims signature.UploadClaims
+	if json.Unmarshal(data, &claims) != nil {
+		return ""
+	}
+	return claims.UploadID
 }
