@@ -162,6 +162,27 @@ make proto
 The proto package `mediagateway` and service `GatewayService` are part of the
 wire protocol. Do not rename them.
 
+## Releasing
+
+Merge to `main`, update `CHANGELOG.md`, then push a tag:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The [release workflow](.github/workflows/release.yml) then:
+
+1. runs the CI checks and verifies the tag: `vMAJOR.MINOR.PATCH[-PRERELEASE]`,
+   on a commit in `main`, and a `/vN` module path from v2 on;
+2. creates a GitHub Release with the changelog (tags such as `v0.3.0-rc.1` are
+   marked as prereleases);
+3. fetches the version through `proxy.golang.org`, so `go get` and
+   pkg.go.dev see it within minutes.
+
+A published version cannot be changed or reused. To withdraw a bad one, add a
+`retract` directive to `go.mod` and release a new version.
+
 ## License
 
 [MIT](LICENSE)

@@ -1,0 +1,99 @@
+name: release
+
+# Pushing a vX.Y.Z tag releases the module:
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# A Go module version is permanent once the module proxy has fetched it, so the
+# tag is checked and the tests run before anything is published.
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  check-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          if ! [[ "$TAG" =~ $semver ]]; then
+            echo "::error::$TAG is not a vMAJOR.MINOR.PATCH[-PRERELEASE] tag"
+            exit 1
+          fi
+
+          # From v2 on, Go requires the major version in the module path.
+          major="${BASH_REMATCH[1]}"
+          module="$(awk '$1 == "module" { print $2 }' go.mod)"
+          if (( major >= 2 )) && [[ "$module" != */v"$major" ]]; then
+            echo "::error::$TAG needs the module path to end in /v$major, go.mod has $module"
+            exit 1
+          fi
+
+          # Release only what has been merged.
+          commit="$(git rev-parse "$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$TAG points to $commit, which is not on main"
+            exit 1
+          fi
+
+  release:
+    needs: [test, check-tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the changelog needs the previous tag
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Fetching the version through proxy.golang.org caches it there and lets
+      # pkg.go.dev index it, instead of waiting for the first user to ask.
+      - name: Publish to proxy.golang.org and pkg.go.dev
+        env:
+          TAG: ${{ github.ref_name }}
+          GOPROXY: https://proxy.golang.org
+        run: |
+          module="$(go list -m)"
+          for attempt in 1 2 3 4 5; do
+            if go list -m "$module@$TAG"; then
+              echo "https://pkg.go.dev/$module@$TAG" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          echo "::error::proxy.golang.org did not serve $module@$TAG"
+          exit 1
