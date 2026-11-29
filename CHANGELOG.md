@@ -1,6 +1,17 @@
 # Changelog
 
-## v0.2.0 (unreleased)
+## v0.3.0 (unreleased)
+
+### Added
+
+- `Client.DownloadURL`: a public link to `/media/{path}?download[&filename=...]`, which
+  the gateway answers with `Content-Disposition: attachment`, so browsers save the file
+  (under the given name) instead of playing it. Needs a gateway with `?download`
+  support; older gateways ignore the parameter and serve the file inline.
+- `Client.DownloadMedia` and `Client.DownloadMediaToFile`: whole-file downloads over
+  HTTP, the counterparts of the gRPC `Download` and `DownloadToFile`.
+
+## v0.2.0
 
 Brings the SDK in line with the current mediagateway API.
 

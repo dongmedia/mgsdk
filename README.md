@@ -86,7 +86,19 @@ info, err := client.StatMedia(ctx, "video/user1/clip.mp4")
 // Range download from a byte offset: the HTTP counterpart of OpenDownload.
 body, info, err := client.OpenMedia(ctx, "video/user1/clip.mp4", offset)
 defer body.Close()
+
+// Whole-file downloads over HTTP: the counterparts of Download and DownloadToFile.
+info, err := client.DownloadMedia(ctx, "video/user1/clip.mp4", w)
+info, err := client.DownloadMediaToFile(ctx, "video/user1/clip.mp4", "/tmp/clip.mp4")
+
+// A link that makes browsers save the file as "My Lecture.mp4" instead of playing it
+// (/media/<path>?download, answered with Content-Disposition: attachment).
+saveURL, err := client.DownloadURL("video/user1/My_Lecture.mp4", "My Lecture.mp4")
 ```
+
+Browsers ignore `<a download>` on links to another origin, so a page served from your own
+domain needs `DownloadURL` to offer a real download from the gateway. Gateways older than the
+`?download` parameter ignore it and serve the file inline.
 
 ### Direct browser uploads
 

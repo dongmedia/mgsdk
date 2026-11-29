@@ -172,3 +172,19 @@ func ExampleParseWebhook() {
 		w.WriteHeader(http.StatusOK)
 	})
 }
+
+// Offer a download link on a web page. The browser saves the file under the
+// given name instead of playing it.
+func ExampleClient_DownloadURL() {
+	client, err := mgsdk.New(mgsdk.WithRESTURL("https://media.example.com"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	link, err := client.DownloadURL("video/user1/3f2a/My_Lecture.mp4", "My Lecture.mp4")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(link)
+	// Output: https://media.example.com/media/video/user1/3f2a/My_Lecture.mp4?download&filename=My+Lecture.mp4
+}

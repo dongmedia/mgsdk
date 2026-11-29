@@ -27,6 +27,56 @@ func (c *Client) MediaURL(mediaPath string) (string, error) {
 	return c.restURL + "/media/" + strings.Join(segments, "/"), nil
 }
 
+// DownloadURL returns a public URL that makes browsers save the stored file
+// instead of playing it: /media/{path}?download, which the gateway answers
+// with Content-Disposition: attachment. filename sets the saved name; empty
+// keeps the stored name. Use it for download links: browsers ignore the
+// <a download> attribute on links to another origin, such as the gateway.
+//
+// Gateways older than the ?download parameter ignore it and serve the file
+// inline, so the link still opens the file.
+func (c *Client) DownloadURL(mediaPath, filename string) (string, error) {
+	mediaURL, err := c.MediaURL(mediaPath)
+	if err != nil {
+		return "", err
+	}
+	mediaURL += "?download"
+	if filename != "" {
+		mediaURL += "&filename=" + url.QueryEscape(filename)
+	}
+	return mediaURL, nil
+}
+
+// DownloadMedia writes the whole of the stored file to w over HTTP. It is the
+// HTTP counterpart of [Client.Download], and sends no credentials.
+func (c *Client) DownloadMedia(ctx context.Context, mediaPath string, w io.Writer) (*MediaInfo, error) {
+	body, info, err := c.OpenMedia(ctx, mediaPath, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+
+	if _, err := io.Copy(w, body); err != nil {
+		return nil, fmt.Errorf("download %s: %w", mediaPath, err)
+	}
+	return info, nil
+}
+
+// DownloadMediaToFile saves the stored file to localPath over HTTP, creating
+// its directory. Like [Client.DownloadToFile], it writes to a temporary file
+// and renames it, so a failed download leaves no partial file behind.
+func (c *Client) DownloadMediaToFile(ctx context.Context, mediaPath, localPath string) (*MediaInfo, error) {
+	var info *MediaInfo
+	err := saveToFile(localPath, func(w io.Writer) (err error) {
+		info, err = c.DownloadMedia(ctx, mediaPath, w)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
 // MediaInfo describes a file served at /media/{path}.
 type MediaInfo struct {
 	Path         string
