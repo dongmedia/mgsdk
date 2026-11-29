@@ -8,7 +8,9 @@
 //     Files are streamed in chunks, never held in memory.
 //   - REST, for resumable chunked uploads ([Client.UploadChunked]), upload
 //     status and abort, and the public media endpoint: [Client.MediaURL] for
-//     players, [Client.StatMedia] and [Client.OpenMedia] for range downloads.
+//     players, [Client.DownloadURL] for browser download links,
+//     [Client.StatMedia] and [Client.OpenMedia] for range downloads, and
+//     [Client.DownloadMedia] and [Client.DownloadMediaToFile] for whole files.
 //
 // Configure the client with options:
 //

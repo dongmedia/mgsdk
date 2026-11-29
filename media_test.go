@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -197,5 +199,84 @@ func TestParseContentRange(t *testing.T) {
 				t.Fatalf("parseContentRange(%q) = %d, %d, %v", tt.input, start, size, err)
 			}
 		})
+	}
+}
+
+func TestClient_DownloadURL(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	client, _ := New(WithRESTURL(srv.URL))
+
+	tests := []struct {
+		name         string
+		givePath     string
+		giveFilename string
+		want         string
+		wantErr      bool
+	}{
+		{name: "stored name", givePath: "video/u1/clip.mp4", want: srv.URL + "/media/video/u1/clip.mp4?download"},
+		{name: "chosen name", givePath: "video/u1/My_Lecture.mp4", giveFilename: "My Lecture & notes.mp4",
+			want: srv.URL + "/media/video/u1/My_Lecture.mp4?download&filename=My+Lecture+%26+notes.mp4"},
+		{name: "non-ASCII name", givePath: "video/u1/a b.mp4", giveFilename: "강의.mp4",
+			want: srv.URL + "/media/video/u1/a%20b.mp4?download&filename=%EA%B0%95%EC%9D%98.mp4"},
+		{name: "invalid path", givePath: "../secret", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := client.DownloadURL(tt.givePath, tt.giveFilename)
+			if (err != nil) != tt.wantErr || got != tt.want {
+				t.Errorf("DownloadURL() = %q, %v, want %q (error %v)", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+
+	if _, err := (&Client{}).DownloadURL("video/a.mp4", ""); !errors.Is(err, ErrNoREST) {
+		t.Errorf("DownloadURL() without REST URL error = %v, want ErrNoREST", err)
+	}
+}
+
+func TestClient_DownloadMedia(t *testing.T) {
+	data := []byte("#EXTM3U\n#EXT-X-VERSION:3\n")
+	_, client := newFakeMedia(t, map[string][]byte{"trans/video/v1/master.m3u8": data})
+
+	var buf bytes.Buffer
+	info, err := client.DownloadMedia(t.Context(), "trans/video/v1/master.m3u8", &buf)
+	if err != nil {
+		t.Fatalf("DownloadMedia() error = %v", err)
+	}
+	if !bytes.Equal(buf.Bytes(), data) || info.Size != int64(len(data)) {
+		t.Errorf("DownloadMedia() = %q, size %d, want %q", buf.Bytes(), info.Size, data)
+	}
+
+	if _, err := client.DownloadMedia(t.Context(), "missing.m3u8", &buf); !IsNotFound(err) {
+		t.Errorf("DownloadMedia(missing) error = %v, want NotFound", err)
+	}
+}
+
+func TestClient_DownloadMediaToFile(t *testing.T) {
+	data := []byte("0123456789")
+	_, client := newFakeMedia(t, map[string][]byte{"video/u1/clip.mp4": data})
+	dir := t.TempDir()
+
+	local := filepath.Join(dir, "nested", "clip.mp4")
+	info, err := client.DownloadMediaToFile(t.Context(), "video/u1/clip.mp4", local)
+	if err != nil {
+		t.Fatalf("DownloadMediaToFile() error = %v", err)
+	}
+	got, err := os.ReadFile(local)
+	if err != nil || !bytes.Equal(got, data) || info.Size != int64(len(data)) {
+		t.Errorf("saved %q (%v), size %d, want %q", got, err, info.Size, data)
+	}
+
+	// A failed download leaves nothing behind.
+	missing := filepath.Join(dir, "missing.mp4")
+	if _, err := client.DownloadMediaToFile(t.Context(), "video/u1/missing.mp4", missing); !IsNotFound(err) {
+		t.Errorf("DownloadMediaToFile(missing) error = %v, want NotFound", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Name() != "nested" {
+			t.Errorf("left %s behind after a failed download", e.Name())
+		}
 	}
 }

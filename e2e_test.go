@@ -22,9 +22,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -342,6 +344,35 @@ func TestE2EMedia(t *testing.T) {
 	if err != nil || !strings.HasPrefix(playURL, env.restURL+"/media/trans/") {
 		t.Fatalf("MediaURL = %q, %v", playURL, err)
 	}
+
+	// Whole-file HTTP downloads.
+	var buf bytes.Buffer
+	if _, err := env.client.DownloadMedia(ctx, remote, &buf); err != nil || !bytes.Equal(buf.Bytes(), data) {
+		t.Fatalf("DownloadMedia: %d bytes, %v", buf.Len(), err)
+	}
+	local := filepath.Join(t.TempDir(), "playlist.m3u8")
+	if _, err := env.client.DownloadMediaToFile(ctx, remote, local); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := os.ReadFile(local); err != nil || !bytes.Equal(saved, data) {
+		t.Fatalf("DownloadMediaToFile saved %d bytes, %v", len(saved), err)
+	}
+
+	// The download link makes browsers save the file under the chosen name.
+	downloadURL, err := env.client.DownloadURL(remote, "내 재생목록.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(downloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	disposition, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
+	if resp.StatusCode != http.StatusOK || err != nil || disposition != "attachment" || params["filename"] != "내 재생목록.m3u8" {
+		t.Fatalf("download link: %d, Content-Disposition %q", resp.StatusCode, resp.Header.Get("Content-Disposition"))
+	}
+
 	if err := env.client.Health(ctx); err != nil {
 		t.Fatal(err)
 	}

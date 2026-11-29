@@ -98,26 +98,37 @@ func (c *Client) Download(ctx context.Context, remotePath string, w io.Writer) (
 // It writes to a temporary file and renames it, so a failed download leaves
 // no partial file behind.
 func (c *Client) DownloadToFile(ctx context.Context, remotePath, localPath string) (*FileInfo, error) {
-	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-		return nil, err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(localPath), filepath.Base(localPath)+".*.part")
+	var info *FileInfo
+	err := saveToFile(localPath, func(w io.Writer) (err error) {
+		info, err = c.Download(ctx, remotePath, w)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
+	return info, nil
+}
+
+// saveToFile creates localPath's directory, lets write fill a temporary file
+// beside localPath, and renames it into place only when write succeeds.
+func saveToFile(localPath string, write func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(localPath), filepath.Base(localPath)+".*.part")
+	if err != nil {
+		return err
+	}
 	defer os.Remove(tmp.Name()) // no-op once renamed
 
-	info, err := c.Download(ctx, remotePath, tmp)
+	err = write(tmp)
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := os.Rename(tmp.Name(), localPath); err != nil {
-		return nil, err
-	}
-	return info, nil
+	return os.Rename(tmp.Name(), localPath)
 }
 
 type downloadReader struct {
